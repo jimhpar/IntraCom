@@ -134,7 +134,6 @@ class _InCallScreenState extends State<InCallScreen> {
 
     // 3. Initialize WebRTC media permissions, TURN/STUN ICE, and SDP exchange
     _initWebRTC();
-    _loadAudioOutputs();
   }
 
   Future<void> _loadAudioOutputs() async {
@@ -228,6 +227,8 @@ class _InCallScreenState extends State<InCallScreen> {
       if (_localStream != null && mounted) {
         _localRenderer.srcObject = _localStream;
       }
+      // Enumerate audio output devices AFTER getUserMedia permission so Bluetooth/Headset labels are visible
+      _loadAudioOutputs();
 
       final iceServers = await iceFuture;
       _peerConnection = await createPeerConnection({
