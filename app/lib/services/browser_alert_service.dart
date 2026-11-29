@@ -9,4 +9,8 @@ class BrowserAlertService {
   static void playMessageSound() => impl.playMessageSound();
   static void startTabFlash(String text) => impl.startTabFlash(text);
   static void stopTabFlash() => impl.stopTabFlash();
+  static void requestNotificationPermission() => impl.requestNotificationPermission();
+  static void showCallNotification(String callerName, String callerNumber) =>
+      impl.showCallNotification(callerName, callerNumber);
+  static void closeCallNotification() => impl.closeCallNotification();
 }

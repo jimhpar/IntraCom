@@ -21,6 +21,15 @@ external void _jsStartTabFlash(String text);
 @JS('intracomAlerts.stopTabFlash')
 external void _jsStopTabFlash();
 
+@JS('intracomAlerts.requestNotificationPermission')
+external void _jsRequestNotificationPermission();
+
+@JS('intracomAlerts.showCallNotification')
+external void _jsShowCallNotification(String callerName, String callerNumber);
+
+@JS('intracomAlerts.closeCallNotification')
+external void _jsCloseCallNotification();
+
 void playRingtone() {
   try { _jsPlayRingtone(); } catch (_) {}
 }
@@ -47,4 +56,16 @@ void startTabFlash(String text) {
 
 void stopTabFlash() {
   try { _jsStopTabFlash(); } catch (_) {}
+}
+
+void requestNotificationPermission() {
+  try { _jsRequestNotificationPermission(); } catch (_) {}
+}
+
+void showCallNotification(String callerName, String callerNumber) {
+  try { _jsShowCallNotification(callerName, callerNumber); } catch (_) {}
+}
+
+void closeCallNotification() {
+  try { _jsCloseCallNotification(); } catch (_) {}
 }

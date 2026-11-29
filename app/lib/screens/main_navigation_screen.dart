@@ -25,7 +25,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   int _currentIndex = 2; // Default to Keypad/Dialer (index 2) like iPhone
   StreamSubscription? _signalingSub;
   bool _isIncomingCallVisible = false;
+  bool _incomingCancelled = false;
   BuildContext? _incomingCallDialogCtx;
+  Timer? _incomingAutoDismissTimer;
 
   // Ordered: Contacts -> Recents (Call History) -> Keypad -> Messages -> Hangout -> Profile
   final List<Widget> _screens = const [
@@ -43,6 +45,23 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     _listenForIncomingEvents();
     // Initial fetch to populate Navbar unread red dot immediately
     ApiService.instance.getConversations();
+    BrowserAlertService.requestNotificationPermission();
+  }
+
+  void _dismissIncomingCallPopup() {
+    _incomingCancelled = true;
+    _incomingAutoDismissTimer?.cancel();
+    _incomingAutoDismissTimer = null;
+    BrowserAlertService.stopRingtone();
+    BrowserAlertService.stopTabFlash();
+    BrowserAlertService.closeCallNotification();
+    if (_incomingCallDialogCtx != null && mounted) {
+      try {
+        Navigator.of(_incomingCallDialogCtx!, rootNavigator: true).pop();
+      } catch (_) {}
+      _incomingCallDialogCtx = null;
+    }
+    _isIncomingCallVisible = false;
   }
 
   void _listenForIncomingEvents() {
@@ -52,21 +71,32 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       final type = msg['type'];
 
       if (type == 'call_offer' && !_isIncomingCallVisible) {
+        // Ignore stale call offers older than 30s (e.g. waking up a sleeping background tab)
+        final ts = msg['timestamp'];
+        if (ts is int) {
+          final ageMs = DateTime.now().millisecondsSinceEpoch - ts;
+          if (ageMs > 30000) return;
+        }
+
         final callerNumber = (msg['from'] ?? 'Unknown Caller').toString();
         final callerName = (msg['caller_name'] ?? 'IntraCom User').toString();
         final isVideo = msg['call_type'] == 'video';
         final offerPayload = msg['payload'];
 
+        _incomingCancelled = false;
         BrowserAlertService.playRingtone();
         BrowserAlertService.startTabFlash('📞 Incoming Call: $callerName');
+        BrowserAlertService.showCallNotification(callerName, callerNumber);
         _showIncomingCallDialog(callerNumber, callerName, isVideo, offerPayload);
-      } else if (type == 'call_hangup' && _isIncomingCallVisible) {
-        BrowserAlertService.stopRingtone();
-        BrowserAlertService.stopTabFlash();
-        if (_incomingCallDialogCtx != null && mounted) {
-          Navigator.of(_incomingCallDialogCtx!).pop();
-          _incomingCallDialogCtx = null;
-          _isIncomingCallVisible = false;
+      } else if (type == 'call_hangup' || type == 'call_reject') {
+        if (_isIncomingCallVisible || _incomingCallDialogCtx != null) {
+          _dismissIncomingCallPopup();
+        } else {
+          // In case hangup arrived in the same microtask batch right before dialog builder ran
+          _incomingCancelled = true;
+          BrowserAlertService.stopRingtone();
+          BrowserAlertService.stopTabFlash();
+          BrowserAlertService.closeCallNotification();
         }
       } else if (type == 'chat_message') {
         final payload = msg['payload'] ?? {};
@@ -136,12 +166,24 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   void _showIncomingCallDialog(String callerNumber, String callerName, bool isVideo, dynamic offerPayload) {
     _isIncomingCallVisible = true;
 
+    _incomingAutoDismissTimer?.cancel();
+    _incomingAutoDismissTimer = Timer(const Duration(seconds: 32), () {
+      if (_isIncomingCallVisible && mounted) {
+        _dismissIncomingCallPopup();
+      }
+    });
+
     showDialog(
       context: context,
       barrierDismissible: false,
       barrierColor: Colors.black54,
       builder: (ctx) {
         _incomingCallDialogCtx = ctx;
+        if (_incomingCancelled) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (ctx.mounted) Navigator.of(ctx, rootNavigator: true).pop();
+          });
+        }
         return Align(
           alignment: Alignment.topCenter,
           child: Padding(
@@ -286,15 +328,19 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         );
       },
     ).then((_) {
+      _incomingAutoDismissTimer?.cancel();
+      _incomingAutoDismissTimer = null;
       _isIncomingCallVisible = false;
       _incomingCallDialogCtx = null;
       BrowserAlertService.stopRingtone();
       BrowserAlertService.stopTabFlash();
+      BrowserAlertService.closeCallNotification();
     });
   }
 
   @override
   void dispose() {
+    _incomingAutoDismissTimer?.cancel();
     _signalingSub?.cancel();
     super.dispose();
   }

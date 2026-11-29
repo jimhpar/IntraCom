@@ -421,9 +421,9 @@ class _AuthScreenState extends State<AuthScreen> with SingleTickerProviderStateM
           controller: _loginIdentifierCtrl,
           style: const TextStyle(color: Colors.white),
           decoration: InputDecoration(
-            labelText: 'IntraCom Number or Mobile',
-            hintText: 'e.g. +1-6860499 or 017XXXXXXXX',
-            prefixIcon: const Icon(Icons.badge_outlined, color: Colors.white38),
+            labelText: 'Your number',
+            hintText: 'Your number',
+            prefixIcon: const Icon(Icons.phone_outlined, color: Colors.white38),
             filled: true,
             fillColor: Colors.black26,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),

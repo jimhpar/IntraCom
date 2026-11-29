@@ -48,14 +48,19 @@ class _InCallScreenState extends State<InCallScreen> {
   MediaStream? _remoteStream;
   final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
   final RTCVideoRenderer _remoteRenderer = RTCVideoRenderer();
+  final GlobalKey _remoteViewKey = GlobalKey();
   bool _renderersInitialized = false;
+  bool _remoteHasVideo = false;
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
   bool _remoteDescSet = false;
+  List<MediaDeviceInfo> _audioOutputs = [];
+  String? _selectedAudioOutputId;
 
   @override
   void initState() {
     super.initState();
     _isVideoCamOn = widget.isVideo;
+    _isSpeakerOn = widget.isVideo; // Audio calls start in normal earpiece mode; video calls start in speaker mode
     _isConnected = widget.initialConnected;
 
     // 1. Listen for peer signaling responses BEFORE starting WebRTC
@@ -83,6 +88,8 @@ class _InCallScreenState extends State<InCallScreen> {
           _startTimer();
         }
         _handleRemoteAnswer(msg['payload']);
+      } else if (type == 'call_renegotiate' && isMatch) {
+        _handleRemoteRenegotiate(msg['payload']);
       } else if (type == 'call_ice' && isMatch) {
         _handleRemoteIce(msg['payload']);
       } else if ((type == 'call_hangup' || type == 'call_reject') && isMatch) {
@@ -127,6 +134,31 @@ class _InCallScreenState extends State<InCallScreen> {
 
     // 3. Initialize WebRTC media permissions, TURN/STUN ICE, and SDP exchange
     _initWebRTC();
+    _loadAudioOutputs();
+  }
+
+  Future<void> _loadAudioOutputs() async {
+    try {
+      final devices = await navigator.mediaDevices.enumerateDevices();
+      final outputs = devices.where((d) => d.kind == 'audiooutput').toList();
+      if (mounted) {
+        setState(() {
+          _audioOutputs = outputs;
+        });
+      }
+      if (!kIsWeb) {
+        await Helper.setSpeakerphoneOn(_isSpeakerOn);
+      } else if (!_isSpeakerOn && outputs.isNotEmpty) {
+        // On Web, prefer earpiece / headset / default non-speaker output when starting an audio call
+        final nonSpeaker = outputs.where((d) {
+          final lbl = d.label.toLowerCase();
+          return lbl.contains('earpiece') || lbl.contains('headset') || lbl.contains('headphone') || lbl.contains('bluetooth') || lbl.contains('airpod');
+        }).toList();
+        if (nonSpeaker.isNotEmpty) {
+          await _selectAudioOutput(nonSpeaker.first, silent: true);
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _initWebRTC() async {
@@ -150,33 +182,40 @@ class _InCallScreenState extends State<InCallScreen> {
           },
           'video': widget.isVideo
               ? {
-                  'facingMode': 'user',
-                  'width': {'ideal': 960, 'max': 1280},
-                  'height': {'ideal': 540, 'max': 720},
-                  'frameRate': {'ideal': 24, 'max': 30},
+                  'width': {'ideal': 640},
+                  'height': {'ideal': 480},
+                  'frameRate': {'ideal': 24},
                 }
               : false,
         });
       } catch (e) {
         if (widget.isVideo) {
+          // Retry with generic video: true in case ideal constraints failed on this camera
           try {
             _localStream = await navigator.mediaDevices.getUserMedia({
-              'audio': {
-                'echoCancellation': true,
-                'noiseSuppression': true,
-                'autoGainControl': true,
-              },
-              'video': false,
+              'audio': true,
+              'video': true,
             });
-            if (mounted) {
-              setState(() {
-                _isVideoCamOn = false;
-                _mediaWarning = 'Camera unavailable — using Audio only';
-              });
-            }
           } catch (_) {
-            if (mounted) {
-              setState(() => _mediaWarning = 'Microphone permission denied or unavailable');
+            try {
+              _localStream = await navigator.mediaDevices.getUserMedia({
+                'audio': {
+                  'echoCancellation': true,
+                  'noiseSuppression': true,
+                  'autoGainControl': true,
+                },
+                'video': false,
+              });
+              if (mounted) {
+                setState(() {
+                  _isVideoCamOn = false;
+                  _mediaWarning = 'Camera unavailable — using Audio only';
+                });
+              }
+            } catch (_) {
+              if (mounted) {
+                setState(() => _mediaWarning = 'Microphone permission denied or unavailable');
+              }
             }
           }
         } else {
@@ -220,17 +259,33 @@ class _InCallScreenState extends State<InCallScreen> {
 
       _peerConnection!.onTrack = (RTCTrackEvent event) async {
         if (!mounted) return;
+        final isVideoTrack = event.track.kind == 'video';
         if (event.streams.isNotEmpty) {
-          setState(() {
-            _remoteStream = event.streams[0];
-            _remoteRenderer.srcObject = _remoteStream;
-          });
+          _remoteStream = event.streams[0];
+          // Force Web HTMLVideoElement refresh if video track arrived on an existing audio stream
+          if (isVideoTrack) {
+            _remoteRenderer.srcObject = null;
+          }
+          _remoteRenderer.srcObject = _remoteStream;
+          if (mounted) {
+            setState(() {
+              if (isVideoTrack || _remoteStream!.getVideoTracks().isNotEmpty) {
+                _remoteHasVideo = true;
+              }
+            });
+          }
         } else {
           _remoteStream ??= await createLocalMediaStream('remote_stream');
           await _remoteStream!.addTrack(event.track);
+          if (isVideoTrack) {
+            _remoteRenderer.srcObject = null;
+          }
+          _remoteRenderer.srcObject = _remoteStream;
           if (mounted) {
             setState(() {
-              _remoteRenderer.srcObject = _remoteStream;
+              if (isVideoTrack || _remoteStream!.getVideoTracks().isNotEmpty) {
+                _remoteHasVideo = true;
+              }
             });
           }
         }
@@ -241,6 +296,9 @@ class _InCallScreenState extends State<InCallScreen> {
           setState(() {
             _remoteStream = stream;
             _remoteRenderer.srcObject = stream;
+            if (stream.getVideoTracks().isNotEmpty) {
+              _remoteHasVideo = true;
+            }
           });
         }
       };
@@ -342,6 +400,24 @@ class _InCallScreenState extends State<InCallScreen> {
     } catch (_) {}
   }
 
+  Future<void> _handleRemoteRenegotiate(dynamic payload) async {
+    if (_peerConnection == null || payload is! Map) return;
+    final sdp = payload['sdp']?.toString();
+    final type = payload['type']?.toString() ?? 'offer';
+    if (sdp != null && sdp.contains('v=')) {
+      try {
+        await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
+        _remoteDescSet = true;
+        final answer = await _peerConnection!.createAnswer();
+        await _peerConnection!.setLocalDescription(answer);
+        SignalingService.instance.sendCallAnswer(widget.targetNumber, {
+          'type': answer.type,
+          'sdp': answer.sdp,
+        });
+      } catch (_) {}
+    }
+  }
+
   Future<void> _handleRemoteAnswer(dynamic payload) async {
     if (_peerConnection == null || payload is! Map) return;
     final sdp = payload['sdp']?.toString();
@@ -385,31 +461,233 @@ class _InCallScreenState extends State<InCallScreen> {
     _pendingRemoteCandidates.clear();
   }
 
-  void _toggleMute() {
-    setState(() => _isMuted = !_isMuted);
+  Future<void> _toggleMute() async {
+    final nextMuted = !_isMuted;
+    setState(() => _isMuted = nextMuted);
     if (_localStream != null) {
       for (final track in _localStream!.getAudioTracks()) {
-        track.enabled = !_isMuted;
+        track.enabled = !nextMuted;
       }
     }
-  }
-
-  void _toggleVideo() {
-    setState(() => _isVideoCamOn = !_isVideoCamOn);
-    if (_localStream != null) {
-      for (final track in _localStream!.getVideoTracks()) {
-        track.enabled = _isVideoCamOn;
-      }
-    }
-  }
-
-  void _toggleSpeaker() {
-    setState(() => _isSpeakerOn = !_isSpeakerOn);
-    if (!kIsWeb) {
+    if (_peerConnection != null) {
       try {
-        Helper.setSpeakerphoneOn(_isSpeakerOn);
+        final senders = await _peerConnection!.getSenders();
+        for (final sender in senders) {
+          if (sender.track?.kind == 'audio') {
+            sender.track!.enabled = !nextMuted;
+          }
+        }
       } catch (_) {}
     }
+  }
+
+  Future<void> _toggleVideo() async {
+    final nextState = !_isVideoCamOn;
+    setState(() => _isVideoCamOn = nextState);
+
+    final existingVideoTracks = _localStream?.getVideoTracks() ?? [];
+    if (existingVideoTracks.isNotEmpty) {
+      for (final track in existingVideoTracks) {
+        track.enabled = nextState;
+      }
+      return;
+    }
+
+    // If user started an audio-only call and clicked Video mid-call, acquire camera and renegotiate!
+    if (nextState && _peerConnection != null) {
+      try {
+        final camStream = await navigator.mediaDevices.getUserMedia({
+          'audio': false,
+          'video': {
+            'width': {'ideal': 640},
+            'height': {'ideal': 480},
+            'frameRate': {'ideal': 24},
+          },
+        });
+        final videoTracks = camStream.getVideoTracks();
+        if (videoTracks.isNotEmpty) {
+          final vTrack = videoTracks.first;
+          _localStream ??= camStream;
+          if (_localStream != camStream) {
+            await _localStream!.addTrack(vTrack);
+          }
+          _localRenderer.srcObject = _localStream;
+          final sender = await _peerConnection!.addTrack(vTrack, _localStream!);
+          await _tuneSenderBitrate(sender, 'video');
+
+          final offer = await _peerConnection!.createOffer({
+            'offerToReceiveAudio': true,
+            'offerToReceiveVideo': true,
+          });
+          await _peerConnection!.setLocalDescription(offer);
+          SignalingService.instance.sendSignal({
+            'type': 'call_renegotiate',
+            'to': widget.targetNumber,
+            'payload': {'type': offer.type, 'sdp': offer.sdp},
+          });
+          if (mounted) setState(() {});
+        }
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _isVideoCamOn = false;
+            _mediaWarning = 'Camera permission denied or unavailable';
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _toggleSpeaker() async {
+    final nextSpeaker = !_isSpeakerOn;
+    setState(() => _isSpeakerOn = nextSpeaker);
+    if (!kIsWeb) {
+      try {
+        await Helper.setSpeakerphoneOn(nextSpeaker);
+      } catch (_) {}
+      return;
+    }
+
+    // On Web: refresh audio outputs and switch between speaker vs earpiece/headset/default
+    try {
+      final devices = await navigator.mediaDevices.enumerateDevices();
+      final outputs = devices.where((d) => d.kind == 'audiooutput').toList();
+      if (mounted) setState(() => _audioOutputs = outputs);
+
+      if (outputs.isNotEmpty) {
+        MediaDeviceInfo? target;
+        if (nextSpeaker) {
+          target = outputs.firstWhere(
+            (d) => d.label.toLowerCase().contains('speaker'),
+            orElse: () => outputs.first,
+          );
+        } else {
+          target = outputs.firstWhere(
+            (d) {
+              final l = d.label.toLowerCase();
+              return l.contains('earpiece') || l.contains('receiver') || l.contains('headphone') || l.contains('headset') || l.contains('bluetooth') || l.contains('airpod');
+            },
+            orElse: () => outputs.last,
+          );
+        }
+        await _selectAudioOutput(target, silent: true);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _selectAudioOutput(MediaDeviceInfo device, {bool silent = false}) async {
+    try {
+      await _remoteRenderer.audioOutput(device.deviceId);
+    } catch (_) {}
+    try {
+      await Helper.selectAudioOutput(device.deviceId);
+    } catch (_) {}
+    if (mounted) {
+      final l = device.label.toLowerCase();
+      setState(() {
+        _selectedAudioOutputId = device.deviceId;
+        if (l.contains('speaker')) {
+          _isSpeakerOn = true;
+        } else if (l.contains('earpiece') || l.contains('bluetooth') || l.contains('airpod') || l.contains('head')) {
+          _isSpeakerOn = false;
+        }
+      });
+      if (!silent) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Audio routed to ${device.label.isNotEmpty ? device.label : "Selected Output"}'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showAudioOutputPicker() async {
+    try {
+      final devices = await navigator.mediaDevices.enumerateDevices();
+      final outputs = devices.where((d) => d.kind == 'audiooutput').toList();
+      if (mounted) setState(() => _audioOutputs = outputs);
+    } catch (_) {}
+
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1C1C1E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Select Audio Output',
+                  style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 12),
+                ListTile(
+                  leading: Icon(
+                    _isSpeakerOn ? Icons.volume_up : Icons.phone_in_talk,
+                    color: IosTheme.primaryGreen,
+                  ),
+                  title: Text(
+                    _isSpeakerOn ? 'Loud Speaker (Active)' : 'Switch to Loud Speaker',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (!_isSpeakerOn) _toggleSpeaker();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.hearing, color: Colors.white70),
+                  title: Text(
+                    !_isSpeakerOn ? 'Normal / Earpiece (Active)' : 'Switch to Normal / Earpiece',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    if (_isSpeakerOn) _toggleSpeaker();
+                  },
+                ),
+                if (_audioOutputs.isNotEmpty) const Divider(color: Colors.white12),
+                ..._audioOutputs.map((device) {
+                  final label = device.label.isNotEmpty ? device.label : 'Audio Device (${device.deviceId.substring(0, device.deviceId.length > 6 ? 6 : device.deviceId.length)})';
+                  final isBt = label.toLowerCase().contains('bluetooth') ||
+                      label.toLowerCase().contains('airpod') ||
+                      label.toLowerCase().contains('buds') ||
+                      label.toLowerCase().contains('head');
+                  final isSelected = _selectedAudioOutputId == device.deviceId;
+                  return ListTile(
+                    leading: Icon(
+                      isBt ? Icons.bluetooth_audio : Icons.speaker_group_outlined,
+                      color: isSelected ? IosTheme.primaryGreen : Colors.white70,
+                    ),
+                    title: Text(
+                      label,
+                      style: TextStyle(
+                        color: isSelected ? IosTheme.primaryGreen : Colors.white,
+                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                      ),
+                    ),
+                    trailing: isSelected ? const Icon(Icons.check, color: IosTheme.primaryGreen) : null,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _selectAudioOutput(device);
+                    },
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   void _startTimer() {
@@ -470,32 +748,25 @@ class _InCallScreenState extends State<InCallScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final showRemoteVideo = widget.isVideo && _remoteStream != null && _renderersInitialized;
-    final showLocalVideo = _isVideoCamOn && _localStream != null && _renderersInitialized;
+    final showRemoteVideo = (_remoteHasVideo || widget.isVideo) && _remoteStream != null && _renderersInitialized;
+    final showLocalVideo = _isVideoCamOn && _localStream != null && _localStream!.getVideoTracks().isNotEmpty && _renderersInitialized;
 
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          // Active full-screen remote video OR 1x1 WebRTC audio playback element
+          // Keep ONE stable Positioned.fill RTCVideoView node (using GlobalKey) so Web <video> is never destroyed/recreated!
           if (_renderersInitialized)
-            showRemoteVideo
-                ? Positioned.fill(
-                    child: RTCVideoView(
-                      _remoteRenderer,
-                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                    ),
-                  )
-                : Positioned(
-                    left: 0,
-                    top: 0,
-                    width: 1,
-                    height: 1,
-                    child: Opacity(
-                      opacity: 0.01,
-                      child: RTCVideoView(_remoteRenderer),
-                    ),
-                  ),
+            Positioned.fill(
+              child: Opacity(
+                opacity: showRemoteVideo ? 1.0 : 0.01,
+                child: RTCVideoView(
+                  _remoteRenderer,
+                  key: _remoteViewKey,
+                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                ),
+              ),
+            ),
 
           // Local PiP Video Preview (muted by default in RTCVideoView? We keep mirror: true)
           if (showLocalVideo)
@@ -640,10 +911,10 @@ class _InCallScreenState extends State<InCallScreen> {
                             onTap: _toggleVideo,
                           ),
                           _buildCallActionButton(
-                            icon: Icons.bluetooth,
+                            icon: Icons.bluetooth_audio,
                             label: 'Audio',
-                            isActive: false,
-                            onTap: () {},
+                            isActive: _selectedAudioOutputId != null,
+                            onTap: _showAudioOutputPicker,
                           ),
                           _buildCallActionButton(
                             icon: Icons.chat_bubble_outline,
