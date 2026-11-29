@@ -1,3 +1,7 @@
 
 web_build.zip
 app/build/
+
+dist/
+*.pfx
+*.cer

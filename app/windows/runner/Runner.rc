@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.intracom" "\0"
-            VALUE "FileDescription", "intracom_app" "\0"
+            VALUE "CompanyName", "BlackBox THC" "\0"
+            VALUE "FileDescription", "IntraCom - Independent Calling Network" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "intracom_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.intracom. All rights reserved." "\0"
+            VALUE "InternalName", "IntraCom" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 BlackBox THC. All rights reserved." "\0"
             VALUE "OriginalFilename", "intracom_app.exe" "\0"
-            VALUE "ProductName", "intracom_app" "\0"
+            VALUE "ProductName", "IntraCom" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

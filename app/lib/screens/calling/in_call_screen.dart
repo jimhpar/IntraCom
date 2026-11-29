@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../../services/api_service.dart';
 import '../../services/browser_alert_service.dart';
 import '../../services/signaling_service.dart';
@@ -170,6 +171,14 @@ class _InCallScreenState extends State<InCallScreen> {
 
       // Fetch authenticated STUN + TURN servers in parallel with media permission
       final iceFuture = ApiService.instance.getIceServers();
+
+      // Request native Android/iOS runtime permissions before getUserMedia
+      if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)) {
+        final perms = <Permission>[Permission.microphone];
+        if (widget.isVideo) perms.add(Permission.camera);
+        if (defaultTargetPlatform == TargetPlatform.android) perms.add(Permission.bluetoothConnect);
+        await perms.request();
+      }
 
       // Request browser/device microphone (and HD low-data video if video call) permission
       try {

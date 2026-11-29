@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../../services/api_service.dart';
 import '../../services/signaling_service.dart';
 import '../../theme/ios_theme.dart';
@@ -17,6 +21,13 @@ class _HangoutScreenState extends State<HangoutScreen> with SingleTickerProvider
   bool _isMuted = false;
   bool _isDeafened = false;
   bool _loading = false;
+  StreamSubscription? _signalSub;
+
+  // Multi-party WebRTC Mesh Audio state
+  MediaStream? _localAudioStream;
+  final Map<String, RTCPeerConnection> _hubPeers = {};
+  final Map<String, RTCVideoRenderer> _hubRemoteRenderers = {};
+  final Map<String, MediaStream> _hubRemoteStreams = {};
 
   List<Map<String, dynamic>> _publicHubs = [
     {
@@ -54,9 +65,13 @@ class _HangoutScreenState extends State<HangoutScreen> with SingleTickerProvider
     _tabController = TabController(length: 2, vsync: this);
     _loadHubs();
 
-    // Listen for real-time private hub invites
-    SignalingService.instance.messageStream.listen((msg) {
-      if (msg['type'] == 'private_hub_invite') {
+    // Listen for real-time private hub invites & Hangout WebRTC mesh signals
+    _signalSub = SignalingService.instance.messageStream.listen((msg) {
+      final type = msg['type'];
+      final from = (msg['from'] ?? '').toString();
+      final hubId = (msg['hangout_id'] ?? '').toString();
+
+      if (type == 'private_hub_invite') {
         if (mounted) {
           final payload = msg['payload'];
           setState(() {
@@ -74,8 +89,28 @@ class _HangoutScreenState extends State<HangoutScreen> with SingleTickerProvider
             ),
           );
         }
+      } else if (_activeHubId != null && hubId == _activeHubId && from.isNotEmpty) {
+        if (type == 'hangout_member_joined') {
+          _createHubOffer(from, hubId);
+        } else if (type == 'hangout_offer') {
+          _handleHubOffer(from, hubId, msg['payload']);
+        } else if (type == 'hangout_answer') {
+          _handleHubAnswer(from, msg['payload']);
+        } else if (type == 'hangout_ice') {
+          _handleHubIce(from, msg['payload']);
+        } else if (type == 'hangout_member_left') {
+          _closeHubPeer(from);
+        }
       }
     });
+  }
+
+  @override
+  void dispose() {
+    _signalSub?.cancel();
+    _leaveHubVoice(notifyServer: true);
+    _tabController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadHubs() async {
@@ -100,16 +135,202 @@ class _HangoutScreenState extends State<HangoutScreen> with SingleTickerProvider
     if (mounted) setState(() => _loading = false);
   }
 
-  void _toggleJoin(String id) {
-    setState(() {
-      if (_activeHubId == id) {
-        SignalingService.instance.leaveHangoutHub(_activeHubId!);
-        _activeHubId = null;
-      } else {
-        _activeHubId = id;
-        SignalingService.instance.joinHangoutHub(id);
+  Future<void> _toggleJoin(String id) async {
+    if (_activeHubId == id) {
+      await _leaveHubVoice(notifyServer: true);
+    } else {
+      if (_activeHubId != null) {
+        await _leaveHubVoice(notifyServer: true);
       }
+      await _joinHubVoice(id);
+    }
+  }
+
+  Future<void> _joinHubVoice(String hubId) async {
+    if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)) {
+      await Permission.microphone.request();
+    }
+    try {
+      _localAudioStream = await navigator.mediaDevices.getUserMedia({
+        'audio': {
+          'echoCancellation': true,
+          'noiseSuppression': true,
+          'autoGainControl': true,
+        },
+        'video': false,
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Microphone unavailable — joined in listen mode'), duration: Duration(seconds: 2)),
+        );
+      }
+    }
+
+    if (mounted) {
+      setState(() {
+        _activeHubId = hubId;
+        _isMuted = false;
+        _isDeafened = false;
+      });
+    }
+    SignalingService.instance.joinHangoutHub(hubId);
+  }
+
+  Future<void> _leaveHubVoice({bool notifyServer = true}) async {
+    final prevId = _activeHubId;
+    if (prevId != null && notifyServer) {
+      SignalingService.instance.leaveHangoutHub(prevId);
+    }
+    for (final pc in _hubPeers.values) {
+      try { await pc.close(); } catch (_) {}
+    }
+    _hubPeers.clear();
+    for (final s in _hubRemoteStreams.values) {
+      try { s.dispose(); } catch (_) {}
+    }
+    _hubRemoteStreams.clear();
+    for (final r in _hubRemoteRenderers.values) {
+      try { r.dispose(); } catch (_) {}
+    }
+    _hubRemoteRenderers.clear();
+    _localAudioStream?.getTracks().forEach((t) => t.stop());
+    _localAudioStream?.dispose();
+    _localAudioStream = null;
+    if (mounted) {
+      setState(() => _activeHubId = null);
+    }
+  }
+
+  Future<RTCPeerConnection> _getOrCreateHubPeer(String peerNum, String hubId) async {
+    if (_hubPeers.containsKey(peerNum)) return _hubPeers[peerNum]!;
+    final iceServers = await ApiService.instance.getIceServers();
+    final pc = await createPeerConnection({
+      'iceServers': iceServers,
+      'sdpSemantics': 'unified-plan',
+      'iceCandidatePoolSize': 2,
     });
+    _hubPeers[peerNum] = pc;
+
+    if (_localAudioStream != null) {
+      for (final track in _localAudioStream!.getAudioTracks()) {
+        track.enabled = !_isMuted;
+        await pc.addTrack(track, _localAudioStream!);
+      }
+    } else {
+      await pc.addTransceiver(
+        kind: RTCRtpMediaType.RTCRtpMediaTypeAudio,
+        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+      );
+    }
+
+    pc.onIceCandidate = (RTCIceCandidate candidate) {
+      if (candidate.candidate != null) {
+        SignalingService.instance.sendSignal({
+          'type': 'hangout_ice',
+          'to': peerNum,
+          'hangout_id': hubId,
+          'payload': {
+            'candidate': candidate.candidate,
+            'sdpMid': candidate.sdpMid,
+            'sdpMLineIndex': candidate.sdpMLineIndex,
+          },
+        });
+      }
+    };
+
+    pc.onTrack = (RTCTrackEvent event) async {
+      final renderer = _hubRemoteRenderers[peerNum] ?? RTCVideoRenderer();
+      if (!_hubRemoteRenderers.containsKey(peerNum)) {
+        await renderer.initialize();
+        _hubRemoteRenderers[peerNum] = renderer;
+      }
+      final stream = event.streams.isNotEmpty
+          ? event.streams[0]
+          : (_hubRemoteStreams[peerNum] ?? await createLocalMediaStream('hub_$peerNum'));
+      if (event.streams.isEmpty) {
+        await stream.addTrack(event.track);
+      }
+      for (final t in stream.getAudioTracks()) {
+        t.enabled = !_isDeafened;
+      }
+      _hubRemoteStreams[peerNum] = stream;
+      renderer.srcObject = stream;
+      if (mounted) setState(() {});
+    };
+
+    return pc;
+  }
+
+  Future<void> _createHubOffer(String peerNum, String hubId) async {
+    try {
+      final pc = await _getOrCreateHubPeer(peerNum, hubId);
+      final offer = await pc.createOffer({'offerToReceiveAudio': true, 'offerToReceiveVideo': false});
+      await pc.setLocalDescription(offer);
+      SignalingService.instance.sendSignal({
+        'type': 'hangout_offer',
+        'to': peerNum,
+        'hangout_id': hubId,
+        'payload': {'type': offer.type, 'sdp': offer.sdp},
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _handleHubOffer(String peerNum, String hubId, dynamic payload) async {
+    if (payload is! Map || payload['sdp'] == null) return;
+    try {
+      final pc = await _getOrCreateHubPeer(peerNum, hubId);
+      await pc.setRemoteDescription(RTCSessionDescription(payload['sdp'].toString(), payload['type']?.toString() ?? 'offer'));
+      final answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      SignalingService.instance.sendSignal({
+        'type': 'hangout_answer',
+        'to': peerNum,
+        'hangout_id': hubId,
+        'payload': {'type': answer.type, 'sdp': answer.sdp},
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _handleHubAnswer(String peerNum, dynamic payload) async {
+    final pc = _hubPeers[peerNum];
+    if (pc == null || payload is! Map || payload['sdp'] == null) return;
+    try {
+      await pc.setRemoteDescription(RTCSessionDescription(payload['sdp'].toString(), payload['type']?.toString() ?? 'answer'));
+    } catch (_) {}
+  }
+
+  Future<void> _handleHubIce(String peerNum, dynamic payload) async {
+    final pc = _hubPeers[peerNum];
+    if (pc == null || payload is! Map || payload['candidate'] == null) return;
+    try {
+      await pc.addCandidate(RTCIceCandidate(
+        payload['candidate'].toString(),
+        payload['sdpMid']?.toString(),
+        payload['sdpMLineIndex'] is int ? payload['sdpMLineIndex'] as int : 0,
+      ));
+    } catch (_) {}
+  }
+
+  void _closeHubPeer(String peerNum) {
+    _hubPeers.remove(peerNum)?.close();
+    _hubRemoteStreams.remove(peerNum)?.dispose();
+    _hubRemoteRenderers.remove(peerNum)?.dispose();
+    if (mounted) setState(() {});
+  }
+
+  void _toggleHubMute() {
+    setState(() => _isMuted = !_isMuted);
+    _localAudioStream?.getAudioTracks().forEach((t) => t.enabled = !_isMuted);
+  }
+
+  void _toggleHubDeafen() {
+    setState(() => _isDeafened = !_isDeafened);
+    for (final s in _hubRemoteStreams.values) {
+      for (final t in s.getAudioTracks()) {
+        t.enabled = !_isDeafened;
+      }
+    }
   }
 
   // Show Users Modal with Add to Contact option
@@ -489,17 +710,29 @@ class _HangoutScreenState extends State<HangoutScreen> with SingleTickerProvider
                   ),
                   IconButton(
                     icon: Icon(_isMuted ? Icons.mic_off : Icons.mic, color: _isMuted ? Colors.redAccent : Colors.white),
-                    onPressed: () => setState(() => _isMuted = !_isMuted),
+                    onPressed: _toggleHubMute,
                   ),
                   IconButton(
                     icon: Icon(_isDeafened ? Icons.headset_off : Icons.headset, color: _isDeafened ? Colors.redAccent : Colors.white),
-                    onPressed: () => setState(() => _isDeafened = !_isDeafened),
+                    onPressed: _toggleHubDeafen,
                   ),
                   IconButton(
                     icon: const Icon(Icons.call_end, color: Colors.redAccent),
                     onPressed: () => _toggleJoin(_activeHubId!),
                   ),
                 ],
+              ),
+            ),
+
+          // Hidden 1x1 WebRTC audio renderers for active Hangout peers
+          if (_hubRemoteRenderers.isNotEmpty)
+            SizedBox(
+              height: 1,
+              width: 1,
+              child: Stack(
+                children: _hubRemoteRenderers.values
+                    .map((r) => Opacity(opacity: 0.01, child: RTCVideoView(r)))
+                    .toList(),
               ),
             ),
 

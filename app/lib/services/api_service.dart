@@ -1,16 +1,20 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'http_client_setup_stub.dart'
+    if (dart.library.io) 'http_client_setup_io.dart' as http_setup;
 
 class ApiService {
-  // Live Oracle Cloud Server Endpoint - dynamically adapts to current origin (HTTP or HTTPS)
+  static bool _useFallbackIp = false;
+
+  // Live Oracle Cloud Server Endpoint - dynamically adapts to current origin on Web, or domain/IP fallback on Native
   static String get baseUrl {
     if (kIsWeb) {
       final loc = Uri.base;
       final portPart = (loc.port == 80 || loc.port == 443 || loc.port == 0) ? '' : ':${loc.port}';
       return '${loc.scheme}://${loc.host}$portPart';
     }
-    return 'https://129.225.125.127';
+    return _useFallbackIp ? 'https://129.225.125.127:8080' : 'https://calling.asf.run';
   }
 
   static String get wsUrl {
@@ -20,14 +24,45 @@ class ApiService {
       final portPart = (loc.port == 80 || loc.port == 443 || loc.port == 0) ? '' : ':${loc.port}';
       return '$wsScheme://${loc.host}$portPart/ws';
     }
-    return 'wss://129.225.125.127/ws';
+    return _useFallbackIp ? 'wss://129.225.125.127:8080/ws' : 'wss://calling.asf.run/ws';
   }
 
-  late final Dio _dio = Dio(BaseOptions(
-    baseUrl: baseUrl,
-    connectTimeout: const Duration(seconds: 10),
-    receiveTimeout: const Duration(seconds: 10),
-  ));
+  late final Dio _dio = _createDio();
+
+  Dio _createDio() {
+    final dio = Dio(BaseOptions(
+      baseUrl: baseUrl,
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 10),
+    ));
+
+    if (!kIsWeb) {
+      dio.interceptors.add(InterceptorsWrapper(
+        onError: (err, handler) async {
+          final msg = '${err.message ?? ''} ${err.error ?? ''}';
+          if (!_useFallbackIp &&
+              (msg.contains('Failed host lookup') ||
+                  msg.contains('SocketException') ||
+                  err.type == DioExceptionType.connectionError)) {
+            _switchToFallbackIp();
+            try {
+              final opts = err.requestOptions;
+              opts.baseUrl = baseUrl;
+              final retryRes = await dio.fetch(opts);
+              return handler.resolve(retryRes);
+            } catch (_) {}
+          }
+          return handler.next(err);
+        },
+      ));
+    }
+    return dio;
+  }
+
+  void _switchToFallbackIp() {
+    _useFallbackIp = true;
+    _dio.options.baseUrl = baseUrl;
+  }
 
   static final ApiService instance = ApiService._internal();
   ApiService._internal();
@@ -41,6 +76,14 @@ class ApiService {
   bool get isAdmin => _currentUser?['is_admin'] == true;
 
   Future<void> init() async {
+    if (!kIsWeb) {
+      http_setup.setupNativeHttpOverrides();
+      final ok = await http_setup.canResolveDomain('calling.asf.run');
+      if (!ok) {
+        _switchToFallbackIp();
+      }
+    }
+
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString('auth_token');
     final userNum = prefs.getString('user_number');

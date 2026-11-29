@@ -11,6 +11,7 @@ import 'calling/in_call_screen.dart';
 import 'messages/chat_screen.dart';
 import '../services/api_service.dart';
 import '../services/browser_alert_service.dart';
+import '../services/native_alert_service.dart';
 import '../services/signaling_service.dart';
 import '../theme/ios_theme.dart';
 
@@ -21,11 +22,12 @@ class MainNavigationScreen extends StatefulWidget {
   State<MainNavigationScreen> createState() => _MainNavigationScreenState();
 }
 
-class _MainNavigationScreenState extends State<MainNavigationScreen> {
+class _MainNavigationScreenState extends State<MainNavigationScreen> with WidgetsBindingObserver {
   int _currentIndex = 2; // Default to Keypad/Dialer (index 2) like iPhone
   StreamSubscription? _signalingSub;
   bool _isIncomingCallVisible = false;
   bool _incomingCancelled = false;
+  bool _isAppInForeground = true;
   BuildContext? _incomingCallDialogCtx;
   Timer? _incomingAutoDismissTimer;
 
@@ -42,10 +44,17 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _listenForIncomingEvents();
     // Initial fetch to populate Navbar unread red dot immediately
     ApiService.instance.getConversations();
     BrowserAlertService.requestNotificationPermission();
+    NativeAlertService.initAndStartBackgroundService();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isAppInForeground = state == AppLifecycleState.resumed;
   }
 
   void _dismissIncomingCallPopup() {
@@ -55,6 +64,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     BrowserAlertService.stopRingtone();
     BrowserAlertService.stopTabFlash();
     BrowserAlertService.closeCallNotification();
+    NativeAlertService.cancelIncomingCallNotification();
     if (_incomingCallDialogCtx != null && mounted) {
       try {
         Navigator.of(_incomingCallDialogCtx!, rootNavigator: true).pop();
@@ -65,7 +75,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   }
 
   void _listenForIncomingEvents() {
-    _signalingSub = SignalingService.instance.messageStream.listen((msg) {
+    _signalingSub = SignalingService.instance.messageStream.listen((msg) async {
       if (!mounted) return;
 
       final type = msg['type'];
@@ -84,10 +94,30 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         final offerPayload = msg['payload'];
 
         _incomingCancelled = false;
+        final isLocked = await NativeAlertService.isDeviceLocked();
+
         BrowserAlertService.playRingtone();
         BrowserAlertService.startTabFlash('📞 Incoming Call: $callerName');
         BrowserAlertService.showCallNotification(callerName, callerNumber);
-        _showIncomingCallDialog(callerNumber, callerName, isVideo, offerPayload);
+
+        if (!_isAppInForeground || isLocked) {
+          // On Android: triggers full-screen intent on lockscreen, or heads-up banner when unlocked in another app
+          await NativeAlertService.showIncomingCallNotification(
+            callerName: callerName,
+            callerNumber: callerNumber,
+            isVideo: isVideo,
+          );
+        }
+
+        if (mounted && !_incomingCancelled) {
+          _showIncomingCallDialog(
+            callerNumber,
+            callerName,
+            isVideo,
+            offerPayload,
+            fullScreenLock: isLocked,
+          );
+        }
       } else if (type == 'call_hangup' || type == 'call_reject') {
         if (_isIncomingCallVisible || _incomingCallDialogCtx != null) {
           _dismissIncomingCallPopup();
@@ -97,28 +127,45 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
           BrowserAlertService.stopRingtone();
           BrowserAlertService.stopTabFlash();
           BrowserAlertService.closeCallNotification();
+          NativeAlertService.cancelIncomingCallNotification();
         }
-      } else if (type == 'chat_message') {
+      } else if (type == 'chat_message' || type == 'hub_chat_message') {
+        final isHub = type == 'hub_chat_message';
         final payload = msg['payload'] ?? {};
         final text = (payload['content'] ?? payload['text'] ?? msg['content'] ?? '').toString();
         final senderName = (msg['caller_name'] ?? payload['sender_name'] ?? msg['from'] ?? 'User').toString();
         final senderNum = (msg['from'] ?? payload['sender_num'] ?? '').toString();
+        final hubId = (msg['hangout_id'] ?? payload['hangout_id'] ?? '').toString();
+
+        // Don't notify for our own echo in hub chat
+        final myNum = ApiService.instance.currentUser?['full_number'] ?? '';
+        if (isHub && senderNum == myNum) return;
 
         // Refresh unread counts for Navbar Red Dot & Chat Threads
-        ApiService.instance.getConversations();
+        if (!isHub) {
+          ApiService.instance.getConversations();
+        }
 
         final activePeer = SignalingService.instance.activeChatPeer ?? '';
         final cleanActive = activePeer.replaceAll('+', '').replaceAll('-', '');
-        final cleanSender = senderNum.replaceAll('+', '').replaceAll('-', '');
+        final cleanTarget = (isHub ? hubId : senderNum).replaceAll('+', '').replaceAll('-', '');
         final isSameChatOpen = cleanActive.isNotEmpty &&
-            (cleanActive == cleanSender ||
-                (cleanActive.length == 7 && cleanSender.endsWith(cleanActive)) ||
-                (cleanSender.length == 7 && cleanActive.endsWith(cleanSender)));
+            (cleanActive == cleanTarget ||
+                (cleanActive.length == 7 && cleanTarget.endsWith(cleanActive)) ||
+                (cleanTarget.length == 7 && cleanActive.endsWith(cleanTarget)));
 
         if (text.isNotEmpty && !isSameChatOpen) {
           BrowserAlertService.playMessageSound();
           BrowserAlertService.startTabFlash('💬 $senderName: $text');
 
+          if (!_isAppInForeground) {
+            NativeAlertService.showMessageNotification(
+              senderName: isHub ? '$senderName (Hangout)' : senderName,
+              text: text,
+            );
+          }
+
+          if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: const Color(0xFF1C1C1E),
@@ -148,8 +195,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                     context,
                     MaterialPageRoute(
                       builder: (_) => ChatScreen(
-                        contactName: senderName,
-                        contactNumber: senderNum,
+                        contactName: isHub ? 'Hangout Chat' : senderName,
+                        contactNumber: isHub ? hubId : senderNum,
+                        isHubChat: isHub,
                       ),
                     ),
                   );
@@ -163,7 +211,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     });
   }
 
-  void _showIncomingCallDialog(String callerNumber, String callerName, bool isVideo, dynamic offerPayload) {
+  void _showIncomingCallDialog(
+    String callerNumber,
+    String callerName,
+    bool isVideo,
+    dynamic offerPayload, {
+    bool fullScreenLock = false,
+  }) {
     _isIncomingCallVisible = true;
 
     _incomingAutoDismissTimer?.cancel();
@@ -172,6 +226,143 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         _dismissIncomingCallPopup();
       }
     });
+
+    if (fullScreenLock) {
+      showGeneralDialog(
+        context: context,
+        barrierDismissible: false,
+        barrierColor: Colors.black,
+        pageBuilder: (ctx, anim1, anim2) {
+          _incomingCallDialogCtx = ctx;
+          if (_incomingCancelled) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (ctx.mounted) Navigator.of(ctx, rootNavigator: true).pop();
+            });
+          }
+          return Scaffold(
+            backgroundColor: Colors.black,
+            body: SafeArea(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const SizedBox(height: 48),
+                  Column(
+                    children: [
+                      Text(
+                        isVideo ? 'Incoming Video Call' : 'Incoming IntraCom Call',
+                        style: const TextStyle(
+                          fontSize: 16,
+                          color: IosTheme.primaryGreen,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        callerName,
+                        style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Colors.white),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: Colors.white12,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          callerNumber,
+                          style: const TextStyle(fontSize: 18, color: Colors.white, fontWeight: FontWeight.w600, letterSpacing: 1),
+                        ),
+                      ),
+                      const SizedBox(height: 44),
+                      const CircleAvatar(
+                        radius: 62,
+                        backgroundColor: Color(0xFF2C2C2E),
+                        child: Icon(Icons.person, size: 64, color: Colors.white70),
+                      ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 56, left: 44, right: 44),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          children: [
+                            GestureDetector(
+                              onTap: () {
+                                _isIncomingCallVisible = false;
+                                BrowserAlertService.stopRingtone();
+                                BrowserAlertService.stopTabFlash();
+                                NativeAlertService.cancelIncomingCallNotification();
+                                SignalingService.instance.sendHangup(callerNumber);
+                                Navigator.pop(ctx);
+                              },
+                              child: Container(
+                                width: 74,
+                                height: 74,
+                                decoration: const BoxDecoration(color: Color(0xFFFF3B30), shape: BoxShape.circle),
+                                child: const Icon(Icons.call_end, size: 36, color: Colors.white),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text('Decline', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                          ],
+                        ),
+                        Column(
+                          children: [
+                            GestureDetector(
+                              onTap: () {
+                                _isIncomingCallVisible = false;
+                                BrowserAlertService.stopRingtone();
+                                BrowserAlertService.stopTabFlash();
+                                NativeAlertService.cancelIncomingCallNotification();
+                                Navigator.pop(ctx);
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => InCallScreen(
+                                      targetNumber: callerNumber,
+                                      targetName: callerName,
+                                      isVideo: isVideo,
+                                      isIncoming: true,
+                                      initialConnected: true,
+                                      remoteOffer: offerPayload,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Container(
+                                width: 74,
+                                height: 74,
+                                decoration: const BoxDecoration(color: IosTheme.primaryGreen, shape: BoxShape.circle),
+                                child: const Icon(Icons.call, size: 36, color: Colors.white),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text('Accept', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold)),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ).then((_) {
+        _incomingAutoDismissTimer?.cancel();
+        _incomingAutoDismissTimer = null;
+        _isIncomingCallVisible = false;
+        _incomingCallDialogCtx = null;
+        BrowserAlertService.stopRingtone();
+        BrowserAlertService.stopTabFlash();
+        BrowserAlertService.closeCallNotification();
+        NativeAlertService.cancelIncomingCallNotification();
+      });
+      return;
+    }
 
     showDialog(
       context: context,
@@ -335,11 +526,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       BrowserAlertService.stopRingtone();
       BrowserAlertService.stopTabFlash();
       BrowserAlertService.closeCallNotification();
+      NativeAlertService.cancelIncomingCallNotification();
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _incomingAutoDismissTimer?.cancel();
     _signalingSub?.cancel();
     super.dispose();
