@@ -327,8 +327,11 @@ class _DialerScreenState extends State<DialerScreen> {
     final iconColor = isDark ? Colors.white70 : const Color(0xFF3A3A3C);
 
     return Scaffold(
-      body: SafeArea(
-        child: Column(
+      body: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusScope.of(context).unfocus(),
+        child: SafeArea(
+          child: Column(
           children: [
             const SizedBox(height: 16),
             Text(
@@ -353,7 +356,8 @@ class _DialerScreenState extends State<DialerScreen> {
                     focusNode: _focusNode,
                     keyboardType: TextInputType.phone,
                     textAlign: TextAlign.center,
-                    autofocus: true,
+                    autofocus: false,
+                    onTapOutside: (_) => FocusScope.of(context).unfocus(),
                     style: TextStyle(
                       fontSize: 34,
                       fontWeight: FontWeight.w300,
@@ -506,6 +510,7 @@ class _DialerScreenState extends State<DialerScreen> {
             const SizedBox(height: 24),
           ],
         ),
+      ),
       ),
     );
   }
