@@ -84,6 +84,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _isAppInForeground = state == AppLifecycleState.resumed;
+    if (_isAppInForeground) {
+      SignalingService.instance.ensureConnected();
+    }
   }
 
   void _dismissIncomingCallPopup() {

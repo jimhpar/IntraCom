@@ -63,9 +63,25 @@ import UserNotifications
         result(true)
       case "setShowWhenLocked":
         result(true)
+      case "setSpeakerphoneOn":
+        let args = call.arguments as? [String: Any]
+        let enable = args?["enable"] as? Bool ?? false
+        self.applyIosSpeakerphone(enable)
+        result(true)
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+  }
+
+  private func applyIosSpeakerphone(_ enable: Bool) {
+    DispatchQueue.main.async {
+      let session = AVAudioSession.sharedInstance()
+      do {
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+        try session.overrideOutputAudioPort(enable ? .speaker : .none)
+        try session.setActive(true)
+      } catch {}
     }
   }
 

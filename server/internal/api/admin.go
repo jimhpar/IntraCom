@@ -295,6 +295,33 @@ func AdminUpdateUserNumberHandler(c *fiber.Ctx) error {
 	})
 }
 
+// DELETE /api/v1/admin/users/:id - Permanently delete a user account
+func AdminDeleteUserHandler(c *fiber.Ctx) error {
+	userID := c.Params("id")
+	if claims, ok := c.Locals("user").(*auth.JWTClaims); ok && claims.UserID == userID {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"success": false,
+			"error":   "You cannot delete your own admin account",
+		})
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := db.Pool.Exec(ctx, "DELETE FROM users WHERE id = $1", userID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "Failed to delete user"})
+	}
+	if res.RowsAffected() == 0 {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"success": false, "error": "User not found"})
+	}
+
+	return c.JSON(fiber.Map{
+		"success": true,
+		"message": "User deleted permanently",
+	})
+}
+
 // GET /api/v1/admin/hub-requests - List pending requests
 func AdminListHubRequestsHandler(c *fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.PowerManager
@@ -78,9 +80,31 @@ class MainActivity : FlutterActivity() {
                     applyLockScreenFlags(enable)
                     result.success(true)
                 }
+                "setSpeakerphoneOn" -> {
+                    val enable = call.argument<Boolean>("enable") ?: false
+                    applySpeakerphone(enable)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun applySpeakerphone(enable: Boolean) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val targetType = if (enable) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                val devices = am.availableCommunicationDevices
+                val targetDevice = devices.firstOrNull { it.type == targetType }
+                if (targetDevice != null) {
+                    am.setCommunicationDevice(targetDevice)
+                }
+            }
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = enable
+        } catch (_: Exception) {}
     }
 
     private fun isScreenLockedOrOff(): Boolean {

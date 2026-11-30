@@ -109,6 +109,7 @@ func main() {
 	adminGroup.Put("/users/:id", api.AdminUpdateUserFullHandler)
 	adminGroup.Put("/users/:id/suspend", api.AdminToggleSuspendHandler)
 	adminGroup.Put("/users/:id/number", api.AdminUpdateUserNumberHandler)
+	adminGroup.Delete("/users/:id", api.AdminDeleteUserHandler)
 	adminGroup.Get("/hub-requests", api.AdminListHubRequestsHandler)
 	adminGroup.Post("/hub-requests/:id/review", api.AdminReviewHubRequestHandler)
 	adminGroup.Post("/hubs/:id/bans", api.AdminBanUserFromHubHandler)

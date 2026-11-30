@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../services/api_service.dart';
 import '../../services/browser_alert_service.dart';
+import '../../services/native_alert_service.dart';
 import '../../services/signaling_service.dart';
 import '../../theme/ios_theme.dart';
 
@@ -34,6 +35,7 @@ class _InCallScreenState extends State<InCallScreen> {
   bool _isMuted = false;
   bool _isSpeakerOn = false;
   bool _isVideoCamOn = false;
+  bool _isFrontCamera = true;
   late bool _isConnected;
   String? _mediaWarning;
   String _iceStatus = '';
@@ -148,6 +150,7 @@ class _InCallScreenState extends State<InCallScreen> {
       }
       if (!kIsWeb) {
         await Helper.setSpeakerphoneOn(_isSpeakerOn);
+        await NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
       } else if (!_isSpeakerOn && outputs.isNotEmpty) {
         // On Web, prefer earpiece / headset / default non-speaker output when starting an audio call
         final nonSpeaker = outputs.where((d) {
@@ -315,6 +318,13 @@ class _InCallScreenState extends State<InCallScreen> {
 
       _peerConnection!.onIceConnectionState = (RTCIceConnectionState state) {
         if (!mounted) return;
+        if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+            state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+          if (!kIsWeb) {
+            Helper.setSpeakerphoneOn(_isSpeakerOn);
+            NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
+          }
+        }
         setState(() {
           if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
               state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
@@ -548,12 +558,26 @@ class _InCallScreenState extends State<InCallScreen> {
     }
   }
 
+  Future<void> _switchCamera() async {
+    final videoTracks = _localStream?.getVideoTracks() ?? [];
+    if (videoTracks.isEmpty) return;
+    try {
+      await Helper.switchCamera(videoTracks.first);
+      if (mounted) {
+        setState(() => _isFrontCamera = !_isFrontCamera);
+      }
+    } catch (_) {}
+  }
+
   Future<void> _toggleSpeaker() async {
     final nextSpeaker = !_isSpeakerOn;
     setState(() => _isSpeakerOn = nextSpeaker);
     if (!kIsWeb) {
       try {
         await Helper.setSpeakerphoneOn(nextSpeaker);
+      } catch (_) {}
+      try {
+        await NativeAlertService.setSpeakerphoneOn(nextSpeaker);
       } catch (_) {}
       return;
     }
@@ -778,7 +802,7 @@ class _InCallScreenState extends State<InCallScreen> {
               ),
             ),
 
-          // Local PiP Video Preview (muted by default in RTCVideoView? We keep mirror: true)
+          // Local PiP Video Preview with Front/Back Camera Switch button
           if (showLocalVideo)
             Positioned(
               top: 56,
@@ -792,10 +816,35 @@ class _InCallScreenState extends State<InCallScreen> {
                     border: Border.all(color: Colors.white24),
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: RTCVideoView(
-                    _localRenderer,
-                    mirror: true,
-                    objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      RTCVideoView(
+                        _localRenderer,
+                        mirror: _isFrontCamera,
+                        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      ),
+                      Positioned(
+                        right: 6,
+                        bottom: 6,
+                        child: GestureDetector(
+                          onTap: _switchCamera,
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.6),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.cameraswitch_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),

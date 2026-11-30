@@ -106,6 +106,47 @@ class _AdminScreenState extends State<AdminScreen> with SingleTickerProviderStat
     }
   }
 
+  Future<void> _deleteUser(String userId, String userName) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primaryTextColor = isDark ? Colors.white : const Color(0xFF1C1C1E);
+    final secondaryTextColor = isDark ? Colors.white70 : const Color(0xFF3A3A3C);
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Theme.of(ctx).cardColor,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text('Delete User?', style: TextStyle(color: primaryTextColor, fontWeight: FontWeight.bold)),
+        content: Text(
+          'Permanently delete "$userName"? All their messages, contacts, and call history will be removed.',
+          style: TextStyle(color: secondaryTextColor),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final res = await ApiService.instance.adminDeleteUser(userId);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res['success'] == true ? 'User "$userName" deleted' : (res['error'] ?? 'Failed to delete user')),
+          backgroundColor: res['success'] == true ? IosTheme.primaryGreen : Colors.redAccent,
+        ),
+      );
+      if (res['success'] == true) {
+        _loadAllAdminData();
+      }
+    }
+  }
+
   void _showEditUserDialog(Map<String, dynamic> user) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final primaryTextColor = isDark ? Colors.white : const Color(0xFF1C1C1E);
@@ -758,18 +799,33 @@ class _AdminScreenState extends State<AdminScreen> with SingleTickerProviderStat
                                 ),
                               ),
                               const SizedBox(height: 4),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: isSuspended ? IosTheme.primaryGreen : Colors.redAccent.withValues(alpha: 0.8),
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  minimumSize: const Size(60, 28),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                ),
-                                onPressed: () => _toggleSuspend(u['id'], u['display_name'] ?? 'User', isSuspended),
-                                child: Text(
-                                  isSuspended ? 'Unsuspend' : 'Suspend',
-                                  style: const TextStyle(fontSize: 11, color: Colors.white),
-                                ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: isSuspended ? IosTheme.primaryGreen : Colors.redAccent.withValues(alpha: 0.8),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      minimumSize: const Size(60, 28),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                    ),
+                                    onPressed: () => _toggleSuspend(u['id'], u['display_name'] ?? 'User', isSuspended),
+                                    child: Text(
+                                      isSuspended ? 'Unsuspend' : 'Suspend',
+                                      style: const TextStyle(fontSize: 11, color: Colors.white),
+                                    ),
+                                  ),
+                                  if (!isAdmin) ...[
+                                    const SizedBox(width: 6),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                                      tooltip: 'Delete User',
+                                      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                                      padding: EdgeInsets.zero,
+                                      onPressed: () => _deleteUser(u['id'], u['display_name'] ?? 'User'),
+                                    ),
+                                  ],
+                                ],
                               ),
                             ],
                           ),

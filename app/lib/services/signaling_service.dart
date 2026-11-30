@@ -57,11 +57,19 @@ class SignalingService {
 
   void _startHeartbeat() {
     _heartbeatTimer?.cancel();
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 15), (timer) {
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 10), (timer) {
       if (_isConnected) {
         sendSignal({'type': 'ping', 'timestamp': DateTime.now().millisecondsSinceEpoch});
+      } else if (ApiService.instance.isAuthenticated) {
+        connect();
       }
     });
+  }
+
+  void ensureConnected() {
+    if (!_isConnected && ApiService.instance.isAuthenticated) {
+      connect();
+    }
   }
 
   void _stopHeartbeat() {

@@ -36,8 +36,20 @@ class NativeAlertService {
     try {
       await Permission.notification.request();
     } catch (_) {}
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await Permission.ignoreBatteryOptimizations.request();
+      } catch (_) {}
+    }
     try {
       await _channel.invokeMethod('startKeepAliveService');
+    } catch (_) {}
+  }
+
+  static Future<void> setSpeakerphoneOn(bool enable) async {
+    if (!_isMobileNative) return;
+    try {
+      await _channel.invokeMethod('setSpeakerphoneOn', {'enable': enable});
     } catch (_) {}
   }
 

@@ -277,6 +277,17 @@ class ApiService {
     }
   }
 
+  Future<Map<String, dynamic>> adminDeleteUser(String userId) async {
+    try {
+      final res = await _dio.delete('/api/v1/admin/users/$userId');
+      return res.data;
+    } on DioException catch (e) {
+      return {'success': false, 'error': e.response?.data?['error'] ?? e.message ?? 'Delete failed'};
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
   Future<Map<String, dynamic>> adminUpdateUserNumber(String userId, String fullNumber) async {
     try {
       final res = await _dio.put('/api/v1/admin/users/$userId/number', data: {

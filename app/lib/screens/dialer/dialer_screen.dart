@@ -441,10 +441,7 @@ class _DialerScreenState extends State<DialerScreen> {
                           _insertDigit('*');
                         },
                       ),
-                      _buildDialKey(context, '0', '+', onLongPress: () {
-                        HapticFeedback.heavyImpact();
-                        _insertDigit('+');
-                      }),
+                      _buildDialKey(context, '0', ''),
                       _buildDialKey(context, '#', ''),
                     ],
                   ),
