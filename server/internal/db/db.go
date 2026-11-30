@@ -40,6 +40,7 @@ func ConnectDB() (*pgxpool.Pool, error) {
 	}
 
 	Pool = pool
+	_, _ = pool.Exec(ctx, "ALTER TABLE users ADD COLUMN IF NOT EXISTS voip_token TEXT DEFAULT ''")
 	log.Println("PostgreSQL connection established successfully")
 	return pool, nil
 }

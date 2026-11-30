@@ -6,14 +6,17 @@ class NativeAlertService {
   static const MethodChannel _channel = MethodChannel('com.intracom/native_alerts');
   static VoidCallback? _onCallAccepted;
   static VoidCallback? _onCallDeclined;
+  static ValueChanged<String>? _onVoipToken;
   static bool _handlerRegistered = false;
 
   static void setCallKitCallbacks({
     required VoidCallback onAccept,
     required VoidCallback onDecline,
+    ValueChanged<String>? onVoipToken,
   }) {
     _onCallAccepted = onAccept;
     _onCallDeclined = onDecline;
+    _onVoipToken = onVoipToken;
     if (!_handlerRegistered) {
       _handlerRegistered = true;
       _channel.setMethodCallHandler((call) async {
@@ -21,8 +24,22 @@ class NativeAlertService {
           _onCallAccepted?.call();
         } else if (call.method == 'onCallDeclined') {
           _onCallDeclined?.call();
+        } else if (call.method == 'onVoipToken') {
+          final tok = call.arguments?.toString() ?? '';
+          if (tok.isNotEmpty) {
+            _onVoipToken?.call(tok);
+          }
         }
       });
+    }
+  }
+
+  static Future<String?> getVoipToken() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return null;
+    try {
+      return await _channel.invokeMethod<String>('getVoipToken');
+    } catch (_) {
+      return null;
     }
   }
 

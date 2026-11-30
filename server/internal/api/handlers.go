@@ -328,6 +328,27 @@ type ChangePasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
+// POST /api/v1/users/voip-token - Store iOS PushKit VoIP device token
+func SaveVoipTokenHandler(c *fiber.Ctx) error {
+	claims, ok := c.Locals("user").(*auth.JWTClaims)
+	if !ok {
+		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"success": false, "error": "Unauthorized"})
+	}
+	var body struct {
+		VoipToken string `json:"voip_token"`
+	}
+	if err := c.BodyParser(&body); err != nil || strings.TrimSpace(body.VoipToken) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"success": false, "error": "voip_token is required"})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := db.Pool.Exec(ctx, "UPDATE users SET voip_token = $1 WHERE id = $2", strings.TrimSpace(body.VoipToken), claims.UserID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"success": false, "error": "Failed to save VoIP token"})
+	}
+	return c.JSON(fiber.Map{"success": true})
+}
+
 // PUT /api/v1/users/change-password - Change user password
 func ChangePasswordHandler(c *fiber.Ctx) error {
 	claims, ok := c.Locals("user").(*auth.JWTClaims)

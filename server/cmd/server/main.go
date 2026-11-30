@@ -72,6 +72,7 @@ func main() {
 	userGroup.Get("/me", api.GetProfileHandler)
 	userGroup.Put("/me", api.UpdateProfileHandler)
 	userGroup.Put("/change-password", api.ChangePasswordHandler)
+	userGroup.Post("/voip-token", api.SaveVoipTokenHandler)
 
 	// Online users presence endpoint
 	app.Get("/api/v1/users/online", api.GetOnlineUsersHandler)

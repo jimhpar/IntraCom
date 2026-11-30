@@ -99,7 +99,7 @@ class _InCallScreenState extends State<InCallScreen> {
           _startTimer();
         }
         _handleRemoteAnswer(msg['payload']);
-        _applyNativeSpeakerphone();
+        _applyNativeSpeakerphone(delayedReapply: true);
       } else if (type == 'call_renegotiate' && isMatch) {
         _handleRemoteRenegotiate(msg['payload']);
       } else if (type == 'call_ice' && isMatch) {
@@ -151,24 +151,31 @@ class _InCallScreenState extends State<InCallScreen> {
     _initWebRTC();
   }
 
-  Future<void> _applyNativeSpeakerphone() async {
+  Future<void> _applyNativeSpeakerphone({bool delayedReapply = false}) async {
     if (kIsWeb) return;
     try {
       await Helper.setSpeakerphoneOn(_isSpeakerOn);
     } catch (_) {}
-    try {
-      await NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
-    } catch (_) {}
-    // Re-apply after WebRTC/AVAudioSession finishes async route negotiation
-    Future.delayed(const Duration(milliseconds: 350), () async {
-      if (!mounted) return;
-      try {
-        await Helper.setSpeakerphoneOn(_isSpeakerOn);
-      } catch (_) {}
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      // On iOS, AppDelegate only calls overrideOutputAudioPort without resetting AVAudioSession category
       try {
         await NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
       } catch (_) {}
-    });
+    }
+    if (delayedReapply) {
+      // Re-apply once after initial WebRTC audio unit startup so default speaker state sticks
+      Future.delayed(const Duration(milliseconds: 350), () async {
+        if (!mounted) return;
+        try {
+          await Helper.setSpeakerphoneOn(_isSpeakerOn);
+        } catch (_) {}
+        if (defaultTargetPlatform == TargetPlatform.iOS) {
+          try {
+            await NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
+          } catch (_) {}
+        }
+      });
+    }
   }
 
   Future<void> _loadAudioOutputs() async {
@@ -345,7 +352,7 @@ class _InCallScreenState extends State<InCallScreen> {
         if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           if (!kIsWeb) {
-            _applyNativeSpeakerphone();
+            _applyNativeSpeakerphone(delayedReapply: true);
           }
         }
         setState(() {

@@ -78,7 +78,15 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         SignalingService.instance.sendHangup(c['number']);
         _dismissIncomingCallPopup();
       },
+      onVoipToken: (token) {
+        ApiService.instance.registerVoipToken(token);
+      },
     );
+    NativeAlertService.getVoipToken().then((token) {
+      if (token != null && token.isNotEmpty) {
+        ApiService.instance.registerVoipToken(token);
+      }
+    });
   }
 
   @override

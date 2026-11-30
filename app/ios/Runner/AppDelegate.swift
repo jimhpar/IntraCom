@@ -14,6 +14,7 @@ import UserNotifications
   private var voipRegistry: PKPushRegistry?
   private var ringbackPlayer: AVAudioPlayer?
   private var ringbackTimer: Timer?
+  private var bgTask: UIBackgroundTaskIdentifier = .invalid
 
   override func application(
     _ application: UIApplication,
@@ -22,6 +23,28 @@ import UserNotifications
     UNUserNotificationCenter.current().delegate = self
     setupCallKit()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  override func applicationDidEnterBackground(_ application: UIApplication) {
+    super.applicationDidEnterBackground(application)
+    if bgTask != .invalid {
+      application.endBackgroundTask(bgTask)
+      bgTask = .invalid
+    }
+    bgTask = application.beginBackgroundTask(withName: "IntraComKeepAlive") { [weak self] in
+      if let task = self?.bgTask, task != .invalid {
+        application.endBackgroundTask(task)
+        self?.bgTask = .invalid
+      }
+    }
+  }
+
+  override func applicationWillEnterForeground(_ application: UIApplication) {
+    super.applicationWillEnterForeground(application)
+    if bgTask != .invalid {
+      application.endBackgroundTask(bgTask)
+      bgTask = .invalid
+    }
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -76,6 +99,9 @@ import UserNotifications
       case "stopRingback":
         self.stopIosRingback()
         result(true)
+      case "getVoipToken":
+        let cached = UserDefaults.standard.string(forKey: "intracom_voip_token")
+        result(cached)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -150,11 +176,8 @@ import UserNotifications
     DispatchQueue.main.async {
       let session = AVAudioSession.sharedInstance()
       do {
-        let options: AVAudioSession.CategoryOptions = enable
-          ? [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
-          : [.allowBluetooth, .allowBluetoothA2DP]
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
-        try session.setActive(true)
+        // Only override output port mid-call; calling setCategory/setActive while WebRTC VoiceProcessingIO
+        // is active resets the playback AudioUnit and drops incoming remote audio.
         try session.overrideOutputAudioPort(enable ? .speaker : .none)
       } catch {}
     }
@@ -248,6 +271,7 @@ import UserNotifications
   // MARK: - PKPushRegistryDelegate (VoIP Push)
   func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {
     let token = pushCredentials.token.map { String(format: "%02x", $0) }.joined()
+    UserDefaults.standard.set(token, forKey: "intracom_voip_token")
     alertChannel?.invokeMethod("onVoipToken", arguments: token)
   }
 

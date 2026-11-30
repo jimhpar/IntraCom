@@ -420,6 +420,7 @@ class ApiService {
 
   // Triggered whenever a call ends or Recents tab is opened so Call History updates immediately
   final ValueNotifier<int> callHistoryRefreshNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> contactsRefreshNotifier = ValueNotifier<int>(0);
 
   // Fetch ephemeral TURN + STUN ICE servers for ultra-reliable low-latency WebRTC
   Future<List<Map<String, dynamic>>> getIceServers() async {
@@ -592,7 +593,15 @@ class ApiService {
     if (!exists) {
       current.add('$name|$number|$district');
       await prefs.setStringList('saved_contacts_list', current);
+      contactsRefreshNotifier.value++;
     }
+  }
+
+  Future<void> registerVoipToken(String voipToken) async {
+    if (!isAuthenticated || voipToken.trim().isEmpty) return;
+    try {
+      await _dio.post('/api/v1/users/voip-token', data: {'voip_token': voipToken.trim()});
+    } catch (_) {}
   }
 
   Future<void> logout() async {

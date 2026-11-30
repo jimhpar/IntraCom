@@ -22,6 +22,18 @@ class _ContactsScreenState extends State<ContactsScreen> {
   void initState() {
     super.initState();
     _loadContacts();
+    ApiService.instance.contactsRefreshNotifier.addListener(_onContactsRefresh);
+  }
+
+  void _onContactsRefresh() {
+    if (mounted) _loadContacts();
+  }
+
+  @override
+  void dispose() {
+    ApiService.instance.contactsRefreshNotifier.removeListener(_onContactsRefresh);
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadContacts() async {

@@ -142,9 +142,10 @@ class MainActivity : FlutterActivity() {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
+                val currentType = am.communicationDevice?.type
                 if (enable) {
                     val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                    if (speaker != null) {
+                    if (speaker != null && currentType != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                         am.setCommunicationDevice(speaker)
                     }
                 } else {
@@ -155,11 +156,15 @@ class MainActivity : FlutterActivity() {
                         it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
                     }
                     if (external != null) {
-                        am.setCommunicationDevice(external)
+                        if (currentType != external.type) {
+                            am.setCommunicationDevice(external)
+                        }
                     } else {
                         val earpiece = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                         if (earpiece != null) {
-                            am.setCommunicationDevice(earpiece)
+                            if (currentType != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                am.setCommunicationDevice(earpiece)
+                            }
                         } else {
                             am.clearCommunicationDevice()
                         }

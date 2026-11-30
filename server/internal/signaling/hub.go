@@ -10,6 +10,7 @@ import (
 
 	"github.com/gofiber/websocket/v2"
 	"intracom-server/internal/db"
+	"intracom-server/internal/push"
 )
 
 // SignalMessage defines the standard signaling packet format for WebRTC & Hangouts
@@ -280,27 +281,12 @@ func (h *Hub) RouteMessage(msg SignalMessage) {
 				}
 			}
 		} else {
-			log.Printf("[Signaling] User unavailable for %s: Target=%s, Caller=%s", msg.Type, msg.To, msg.From)
-			// Target is offline -> notify caller if it's a call offer
-			callers := h.FindClients(msg.From)
-			if len(callers) > 0 && (msg.Type == "call_offer" || msg.Type == "chat_message") {
-				offlineMsg := SignalMessage{
-					Type: "call_unavailable",
-					From: "system",
-					To:   msg.From,
-					Payload: map[string]string{
-						"target": msg.To,
-						"reason": "User is currently offline or unreachable",
-					},
-				}
-				bytes, _ := json.Marshal(offlineMsg)
-				for _, caller := range callers {
-					select {
-					case caller.Send <- bytes:
-					default:
-					}
-				}
+			// If call_offer and target has an iOS VoIP PushKit token + APNs is configured, wake device and wait up to 8s
+			if msg.Type == "call_offer" && push.IsAPNSConfigured() {
+				go h.wakeAndDeliverCallOffer(msg)
+				return
 			}
+			h.notifyUnavailable(msg)
 		}
 		return
 	}
@@ -419,4 +405,73 @@ func (h *Hub) broadcastPresence(fullNumber, status string) {
 		return
 	}
 	h.broadcastBytes(bytes)
+}
+
+func (h *Hub) notifyUnavailable(msg SignalMessage) {
+	log.Printf("[Signaling] User unavailable for %s: Target=%s, Caller=%s", msg.Type, msg.To, msg.From)
+	callers := h.FindClients(msg.From)
+	if len(callers) > 0 && (msg.Type == "call_offer" || msg.Type == "chat_message") {
+		offlineMsg := SignalMessage{
+			Type: "call_unavailable",
+			From: "system",
+			To:   msg.From,
+			Payload: map[string]string{
+				"target": msg.To,
+				"reason": "User is currently offline or unreachable",
+			},
+		}
+		bytes, _ := json.Marshal(offlineMsg)
+		for _, caller := range callers {
+			select {
+			case caller.Send <- bytes:
+			default:
+			}
+		}
+	}
+}
+
+func (h *Hub) wakeAndDeliverCallOffer(msg SignalMessage) {
+	cleanTarget := strings.NewReplacer("+", "", "-", "", " ", "").Replace(msg.To)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	var voipToken string
+	err := db.Pool.QueryRow(ctx, `
+		SELECT COALESCE(voip_token, '') FROM users
+		WHERE REPLACE(REPLACE(full_number, '+', ''), '-', '') = $1 OR phone = $1
+		LIMIT 1
+	`, cleanTarget).Scan(&voipToken)
+	cancel()
+
+	if err != nil || strings.TrimSpace(voipToken) == "" {
+		h.notifyUnavailable(msg)
+		return
+	}
+
+	callerName := msg.CallerName
+	if callerName == "" {
+		callerName = msg.From
+	}
+	if err := push.SendVoipPush(voipToken, callerName, msg.From, msg.CallType); err != nil {
+		h.notifyUnavailable(msg)
+		return
+	}
+
+	// Wait up to 8 seconds for the iPhone to wake up via PushKit and reconnect WebSocket
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(250 * time.Millisecond)
+		recipients := h.FindClients(msg.To)
+		if len(recipients) > 0 {
+			data, marshalErr := json.Marshal(msg)
+			if marshalErr == nil {
+				for _, r := range recipients {
+					select {
+					case r.Send <- data:
+					default:
+					}
+				}
+			}
+			return
+		}
+	}
+	h.notifyUnavailable(msg)
 }
