@@ -2,7 +2,7 @@
 ; Publisher: BlackBox THC | Version: 1.3.3
 
 #define MyAppName "IntraCom"
-#define MyAppVersion "1.4.2"
+#define MyAppVersion "1.4.3"
 #define MyAppPublisher "BlackBox THC"
 #define MyAppURL "https://calling.asf.run"
 #define MyAppExeName "intracom_app.exe"
@@ -16,17 +16,17 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-VersionInfoVersion=1.4.2.0
+VersionInfoVersion=1.4.3.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=IntraCom - Independent Calling & Messaging Network
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=1.4.2.0
+VersionInfoProductVersion=1.4.3.0
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 OutputDir=..\..\dist
-OutputBaseFilename=IntraCom-Setup-v1.4.2
+OutputBaseFilename=IntraCom-Setup-v1.4.3
 SetupIconFile=..\..\app\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/ultra64

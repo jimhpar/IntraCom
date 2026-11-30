@@ -99,6 +99,7 @@ class _InCallScreenState extends State<InCallScreen> {
           _startTimer();
         }
         _handleRemoteAnswer(msg['payload']);
+        _applyNativeSpeakerphone();
       } else if (type == 'call_renegotiate' && isMatch) {
         _handleRemoteRenegotiate(msg['payload']);
       } else if (type == 'call_ice' && isMatch) {
@@ -150,6 +151,26 @@ class _InCallScreenState extends State<InCallScreen> {
     _initWebRTC();
   }
 
+  Future<void> _applyNativeSpeakerphone() async {
+    if (kIsWeb) return;
+    try {
+      await Helper.setSpeakerphoneOn(_isSpeakerOn);
+    } catch (_) {}
+    try {
+      await NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
+    } catch (_) {}
+    // Re-apply after WebRTC/AVAudioSession finishes async route negotiation
+    Future.delayed(const Duration(milliseconds: 350), () async {
+      if (!mounted) return;
+      try {
+        await Helper.setSpeakerphoneOn(_isSpeakerOn);
+      } catch (_) {}
+      try {
+        await NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
+      } catch (_) {}
+    });
+  }
+
   Future<void> _loadAudioOutputs() async {
     try {
       final devices = await navigator.mediaDevices.enumerateDevices();
@@ -160,8 +181,7 @@ class _InCallScreenState extends State<InCallScreen> {
         });
       }
       if (!kIsWeb) {
-        await Helper.setSpeakerphoneOn(_isSpeakerOn);
-        await NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
+        await _applyNativeSpeakerphone();
       } else if (!_isSpeakerOn && outputs.isNotEmpty) {
         // On Web, prefer earpiece / headset / default non-speaker output when starting an audio call
         final nonSpeaker = outputs.where((d) {
@@ -284,34 +304,27 @@ class _InCallScreenState extends State<InCallScreen> {
       _peerConnection!.onTrack = (RTCTrackEvent event) async {
         if (!mounted) return;
         final isVideoTrack = event.track.kind == 'video';
-        if (event.streams.isNotEmpty) {
-          _remoteStream = event.streams[0];
-          // Force Web HTMLVideoElement refresh if video track arrived on an existing audio stream
-          if (isVideoTrack) {
-            _remoteRenderer.srcObject = null;
-          }
-          _remoteRenderer.srcObject = _remoteStream;
-          if (mounted) {
-            setState(() {
-              if (isVideoTrack || _remoteStream!.getVideoTracks().isNotEmpty) {
-                _remoteHasVideo = true;
-              }
-            });
-          }
-        } else {
-          _remoteStream ??= await createLocalMediaStream('remote_stream');
+        event.track.enabled = true;
+        _remoteStream ??= event.streams.isNotEmpty
+            ? event.streams[0]
+            : await createLocalMediaStream('remote_stream');
+        final alreadyHasTrack = _remoteStream!
+            .getTracks()
+            .any((t) => t.id == event.track.id);
+        if (!alreadyHasTrack) {
           await _remoteStream!.addTrack(event.track);
-          if (isVideoTrack) {
-            _remoteRenderer.srcObject = null;
-          }
-          _remoteRenderer.srcObject = _remoteStream;
-          if (mounted) {
-            setState(() {
-              if (isVideoTrack || _remoteStream!.getVideoTracks().isNotEmpty) {
-                _remoteHasVideo = true;
-              }
-            });
-          }
+        }
+        // Force Web HTMLVideoElement refresh if video track arrived on an existing audio stream
+        if (kIsWeb && isVideoTrack) {
+          _remoteRenderer.srcObject = null;
+        }
+        _remoteRenderer.srcObject = _remoteStream;
+        if (mounted) {
+          setState(() {
+            if (isVideoTrack || _remoteStream!.getVideoTracks().isNotEmpty) {
+              _remoteHasVideo = true;
+            }
+          });
         }
       };
 
@@ -332,8 +345,7 @@ class _InCallScreenState extends State<InCallScreen> {
         if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
             state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
           if (!kIsWeb) {
-            Helper.setSpeakerphoneOn(_isSpeakerOn);
-            NativeAlertService.setSpeakerphoneOn(_isSpeakerOn);
+            _applyNativeSpeakerphone();
           }
         }
         setState(() {
@@ -431,6 +443,24 @@ class _InCallScreenState extends State<InCallScreen> {
     } catch (_) {}
   }
 
+  Future<void> _ensureAudioTracksEnabled() async {
+    if (_localStream != null) {
+      for (final t in _localStream!.getAudioTracks()) {
+        t.enabled = !_isMuted;
+      }
+    }
+    if (_peerConnection != null) {
+      try {
+        final senders = await _peerConnection!.getSenders();
+        for (final sender in senders) {
+          if (sender.track?.kind == 'audio') {
+            sender.track!.enabled = !_isMuted;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
   Future<void> _handleRemoteRenegotiate(dynamic payload) async {
     if (_peerConnection == null || payload is! Map) return;
     final sdp = payload['sdp']?.toString();
@@ -439,12 +469,15 @@ class _InCallScreenState extends State<InCallScreen> {
       try {
         await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
         _remoteDescSet = true;
+        await _ensureAudioTracksEnabled();
         final answer = await _peerConnection!.createAnswer();
         await _peerConnection!.setLocalDescription(answer);
         SignalingService.instance.sendCallAnswer(widget.targetNumber, {
           'type': answer.type,
           'sdp': answer.sdp,
         });
+        await _ensureAudioTracksEnabled();
+        await _applyNativeSpeakerphone();
       } catch (_) {}
     }
   }
@@ -521,12 +554,16 @@ class _InCallScreenState extends State<InCallScreen> {
       for (final track in existingVideoTracks) {
         track.enabled = nextState;
       }
+      await _ensureAudioTracksEnabled();
       return;
     }
 
     // If user started an audio-only call and clicked Video mid-call, acquire camera and renegotiate!
     if (nextState && _peerConnection != null) {
       try {
+        if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)) {
+          await Permission.camera.request();
+        }
         final camStream = await navigator.mediaDevices.getUserMedia({
           'audio': false,
           'video': {
@@ -538,6 +575,7 @@ class _InCallScreenState extends State<InCallScreen> {
         final videoTracks = camStream.getVideoTracks();
         if (videoTracks.isNotEmpty) {
           final vTrack = videoTracks.first;
+          vTrack.enabled = true;
           _localStream ??= camStream;
           if (_localStream != camStream) {
             await _localStream!.addTrack(vTrack);
@@ -545,6 +583,9 @@ class _InCallScreenState extends State<InCallScreen> {
           _localRenderer.srcObject = _localStream;
           final sender = await _peerConnection!.addTrack(vTrack, _localStream!);
           await _tuneSenderBitrate(sender, 'video');
+
+          // Ensure existing audio track & sender stay active during video upgrade
+          await _ensureAudioTracksEnabled();
 
           final offer = await _peerConnection!.createOffer({
             'offerToReceiveAudio': true,
@@ -556,6 +597,8 @@ class _InCallScreenState extends State<InCallScreen> {
             'to': widget.targetNumber,
             'payload': {'type': offer.type, 'sdp': offer.sdp},
           });
+          await _ensureAudioTracksEnabled();
+          await _applyNativeSpeakerphone();
           if (mounted) setState(() {});
         }
       } catch (_) {
@@ -584,12 +627,7 @@ class _InCallScreenState extends State<InCallScreen> {
     final nextSpeaker = !_isSpeakerOn;
     setState(() => _isSpeakerOn = nextSpeaker);
     if (!kIsWeb) {
-      try {
-        await Helper.setSpeakerphoneOn(nextSpeaker);
-      } catch (_) {}
-      try {
-        await NativeAlertService.setSpeakerphoneOn(nextSpeaker);
-      } catch (_) {}
+      await _applyNativeSpeakerphone();
       return;
     }
 

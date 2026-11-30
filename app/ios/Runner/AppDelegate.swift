@@ -150,9 +150,12 @@ import UserNotifications
     DispatchQueue.main.async {
       let session = AVAudioSession.sharedInstance()
       do {
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
-        try session.overrideOutputAudioPort(enable ? .speaker : .none)
+        let options: AVAudioSession.CategoryOptions = enable
+          ? [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+          : [.allowBluetooth, .allowBluetoothA2DP]
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
         try session.setActive(true)
+        try session.overrideOutputAudioPort(enable ? .speaker : .none)
       } catch {}
     }
   }

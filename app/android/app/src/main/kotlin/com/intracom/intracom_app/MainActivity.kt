@@ -141,11 +141,29 @@ class MainActivity : FlutterActivity() {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val targetType = if (enable) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
                 val devices = am.availableCommunicationDevices
-                val targetDevice = devices.firstOrNull { it.type == targetType }
-                if (targetDevice != null) {
-                    am.setCommunicationDevice(targetDevice)
+                if (enable) {
+                    val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    if (speaker != null) {
+                        am.setCommunicationDevice(speaker)
+                    }
+                } else {
+                    val external = devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    }
+                    if (external != null) {
+                        am.setCommunicationDevice(external)
+                    } else {
+                        val earpiece = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                        if (earpiece != null) {
+                            am.setCommunicationDevice(earpiece)
+                        } else {
+                            am.clearCommunicationDevice()
+                        }
+                    }
                 }
             }
             @Suppress("DEPRECATION")

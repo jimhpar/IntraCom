@@ -43,7 +43,7 @@ jobs:
           mkdir -p dist/Payload
           cp -R app/build/ios/iphoneos/Runner.app dist/Payload/
           cd dist
-          zip -r IntraCom-v1.4.2-unsigned.ipa Payload
+          zip -r IntraCom-v1.4.3-unsigned.ipa Payload
           rm -rf Payload
 
       - name: Build Signed .ipa (Optional - when Apple Developer Secrets are configured)
@@ -78,6 +78,6 @@ jobs:
       - name: Upload iOS .ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IntraCom-iOS-IPA-v1.4.2
+          name: IntraCom-iOS-IPA-v1.4.3
           path: dist/*.ipa
           retention-days: 30
