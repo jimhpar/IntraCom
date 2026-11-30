@@ -6,7 +6,7 @@ import UIKit
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UNUserNotificationCenterDelegate, CXProviderDelegate, PKPushRegistryDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, CXProviderDelegate, PKPushRegistryDelegate {
   private var alertChannel: FlutterMethodChannel?
   private var callKitProvider: CXProvider?
   private let callController = CXCallController()
