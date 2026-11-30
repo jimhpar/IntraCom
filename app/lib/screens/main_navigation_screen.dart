@@ -30,6 +30,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   bool _isAppInForeground = true;
   BuildContext? _incomingCallDialogCtx;
   Timer? _incomingAutoDismissTimer;
+  Map<String, dynamic>? _pendingIncomingCall;
 
   // Ordered: Contacts -> Recents (Call History) -> Keypad -> Messages -> Hangout -> Profile
   final List<Widget> _screens = const [
@@ -50,6 +51,34 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     ApiService.instance.getConversations();
     BrowserAlertService.requestNotificationPermission();
     NativeAlertService.initAndStartBackgroundService();
+    NativeAlertService.setCallKitCallbacks(
+      onAccept: () {
+        final c = _pendingIncomingCall;
+        if (c == null || !mounted) return;
+        _pendingIncomingCall = null;
+        _dismissIncomingCallPopup();
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => InCallScreen(
+              targetNumber: c['number'],
+              targetName: c['name'],
+              isVideo: c['isVideo'] == true,
+              isIncoming: true,
+              initialConnected: true,
+              remoteOffer: c['offer'],
+            ),
+          ),
+        );
+      },
+      onDecline: () {
+        final c = _pendingIncomingCall;
+        if (c == null) return;
+        _pendingIncomingCall = null;
+        SignalingService.instance.sendHangup(c['number']);
+        _dismissIncomingCallPopup();
+      },
+    );
   }
 
   @override
@@ -94,6 +123,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         final offerPayload = msg['payload'];
 
         _incomingCancelled = false;
+        _pendingIncomingCall = {
+          'number': callerNumber,
+          'name': callerName,
+          'isVideo': isVideo,
+          'offer': offerPayload,
+        };
         final isLocked = await NativeAlertService.isDeviceLocked();
 
         BrowserAlertService.playRingtone();

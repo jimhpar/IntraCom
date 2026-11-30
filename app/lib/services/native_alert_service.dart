@@ -4,11 +4,35 @@ import 'package:permission_handler/permission_handler.dart';
 
 class NativeAlertService {
   static const MethodChannel _channel = MethodChannel('com.intracom/native_alerts');
+  static VoidCallback? _onCallAccepted;
+  static VoidCallback? _onCallDeclined;
+  static bool _handlerRegistered = false;
 
-  static bool get _isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  static void setCallKitCallbacks({
+    required VoidCallback onAccept,
+    required VoidCallback onDecline,
+  }) {
+    _onCallAccepted = onAccept;
+    _onCallDeclined = onDecline;
+    if (!_handlerRegistered) {
+      _handlerRegistered = true;
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onCallAccepted') {
+          _onCallAccepted?.call();
+        } else if (call.method == 'onCallDeclined') {
+          _onCallDeclined?.call();
+        }
+      });
+    }
+  }
+
+  static bool get _isMobileNative =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   static Future<void> initAndStartBackgroundService() async {
-    if (!_isAndroid) return;
+    if (!_isMobileNative) return;
     try {
       await Permission.notification.request();
     } catch (_) {}
@@ -18,14 +42,14 @@ class NativeAlertService {
   }
 
   static Future<void> stopBackgroundService() async {
-    if (!_isAndroid) return;
+    if (!_isMobileNative) return;
     try {
       await _channel.invokeMethod('stopKeepAliveService');
     } catch (_) {}
   }
 
   static Future<bool> isDeviceLocked() async {
-    if (!_isAndroid) return false;
+    if (!_isMobileNative) return false;
     try {
       final res = await _channel.invokeMethod<bool>('isDeviceLocked');
       return res ?? false;
@@ -39,7 +63,7 @@ class NativeAlertService {
     required String callerNumber,
     required bool isVideo,
   }) async {
-    if (!_isAndroid) return;
+    if (!_isMobileNative) return;
     try {
       await _channel.invokeMethod('showIncomingCallNotification', {
         'callerName': callerName,
@@ -50,7 +74,7 @@ class NativeAlertService {
   }
 
   static Future<void> cancelIncomingCallNotification() async {
-    if (!_isAndroid) return;
+    if (!_isMobileNative) return;
     try {
       await _channel.invokeMethod('cancelIncomingCallNotification');
       await _channel.invokeMethod('setShowWhenLocked', {'enable': false});
@@ -61,7 +85,7 @@ class NativeAlertService {
     required String senderName,
     required String text,
   }) async {
-    if (!_isAndroid) return;
+    if (!_isMobileNative) return;
     try {
       await _channel.invokeMethod('showMessageNotification', {
         'senderName': senderName,
