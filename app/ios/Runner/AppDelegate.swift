@@ -12,6 +12,8 @@ import UserNotifications
   private let callController = CXCallController()
   private var activeCallUUID: UUID?
   private var voipRegistry: PKPushRegistry?
+  private var ringbackPlayer: AVAudioPlayer?
+  private var ringbackTimer: Timer?
 
   override func application(
     _ application: UIApplication,
@@ -68,9 +70,79 @@ import UserNotifications
         let enable = args?["enable"] as? Bool ?? false
         self.applyIosSpeakerphone(enable)
         result(true)
+      case "startRingback":
+        self.startIosRingback()
+        result(true)
+      case "stopRingback":
+        self.stopIosRingback()
+        result(true)
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+  }
+
+  private func startIosRingback() {
+    stopIosRingback()
+    DispatchQueue.main.async {
+      let sampleRate = 16000
+      let durationSec = 1.0
+      let numSamples = Int(Double(sampleRate) * durationSec)
+      var pcm = [Int16](repeating: 0, count: numSamples)
+      for i in 0..<numSamples {
+        let t = Double(i) / Double(sampleRate)
+        let s = 0.25 * (sin(2.0 * .pi * 440.0 * t) + sin(2.0 * .pi * 480.0 * t))
+        pcm[i] = Int16(max(-32767, min(32767, s * 32767.0)))
+      }
+      var wav = Data()
+      let dataSize = UInt32(numSamples * 2)
+      let chunkSize = UInt32(36 + dataSize)
+      wav.append("RIFF".data(using: .ascii)!)
+      var cs = chunkSize.littleEndian
+      wav.append(Data(bytes: &cs, count: 4))
+      wav.append("WAVEfmt ".data(using: .ascii)!)
+      var fmtSize = UInt32(16).littleEndian
+      wav.append(Data(bytes: &fmtSize, count: 4))
+      var audioFmt = UInt16(1).littleEndian
+      wav.append(Data(bytes: &audioFmt, count: 2))
+      var channels = UInt16(1).littleEndian
+      wav.append(Data(bytes: &channels, count: 2))
+      var sr = UInt32(sampleRate).littleEndian
+      wav.append(Data(bytes: &sr, count: 4))
+      var byteRate = UInt32(sampleRate * 2).littleEndian
+      wav.append(Data(bytes: &byteRate, count: 4))
+      var blockAlign = UInt16(2).littleEndian
+      wav.append(Data(bytes: &blockAlign, count: 2))
+      var bitsPerSample = UInt16(16).littleEndian
+      wav.append(Data(bytes: &bitsPerSample, count: 2))
+      wav.append("data".data(using: .ascii)!)
+      var ds = dataSize.littleEndian
+      wav.append(Data(bytes: &ds, count: 4))
+      pcm.withUnsafeBufferPointer { buf in
+        wav.append(UnsafeBufferPointer(start: UnsafeRawPointer(buf.baseAddress!).assumingMemoryBound(to: UInt8.self), count: Int(dataSize)))
+      }
+      do {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+        try session.setActive(true)
+        let player = try AVAudioPlayer(data: wav)
+        player.volume = 0.6
+        self.ringbackPlayer = player
+        player.play()
+        self.ringbackTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+          self?.ringbackPlayer?.currentTime = 0
+          self?.ringbackPlayer?.play()
+        }
+      } catch {}
+    }
+  }
+
+  private func stopIosRingback() {
+    DispatchQueue.main.async {
+      self.ringbackTimer?.invalidate()
+      self.ringbackTimer = nil
+      self.ringbackPlayer?.stop()
+      self.ringbackPlayer = nil
     }
   }
 

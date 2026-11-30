@@ -10,7 +10,10 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
@@ -26,6 +29,10 @@ class MainActivity : FlutterActivity() {
         private const val CALL_NOTIF_ID = 2001
         private var msgNotifSeq = 3000
     }
+
+    private var toneGenerator: ToneGenerator? = null
+    private var ringbackHandler: Handler? = null
+    private var ringbackRunnable: Runnable? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -85,9 +92,48 @@ class MainActivity : FlutterActivity() {
                     applySpeakerphone(enable)
                     result.success(true)
                 }
+                "startRingback" -> {
+                    startAndroidRingback()
+                    result.success(true)
+                }
+                "stopRingback" -> {
+                    stopAndroidRingback()
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun startAndroidRingback() {
+        stopAndroidRingback()
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 65)
+            toneGenerator = tg
+            val handler = Handler(Looper.getMainLooper())
+            ringbackHandler = handler
+            val runnable = object : Runnable {
+                override fun run() {
+                    try {
+                        toneGenerator?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1000)
+                        ringbackHandler?.postDelayed(this, 3200)
+                    } catch (_: Exception) {}
+                }
+            }
+            ringbackRunnable = runnable
+            handler.post(runnable)
+        } catch (_: Exception) {}
+    }
+
+    private fun stopAndroidRingback() {
+        try {
+            ringbackRunnable?.let { ringbackHandler?.removeCallbacks(it) }
+            ringbackRunnable = null
+            ringbackHandler = null
+            toneGenerator?.stopTone()
+            toneGenerator?.release()
+            toneGenerator = null
+        } catch (_: Exception) {}
     }
 
     private fun applySpeakerphone(enable: Boolean) {

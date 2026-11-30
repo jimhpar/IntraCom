@@ -53,6 +53,20 @@ class NativeAlertService {
     } catch (_) {}
   }
 
+  static Future<void> startRingback() async {
+    if (!_isMobileNative) return;
+    try {
+      await _channel.invokeMethod('startRingback');
+    } catch (_) {}
+  }
+
+  static Future<void> stopRingback() async {
+    if (!_isMobileNative) return;
+    try {
+      await _channel.invokeMethod('stopRingback');
+    } catch (_) {}
+  }
+
   static Future<void> stopBackgroundService() async {
     if (!_isMobileNative) return;
     try {

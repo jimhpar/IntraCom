@@ -84,6 +84,7 @@ class _InCallScreenState extends State<InCallScreen> {
       if (type == 'call_answer' && isMatch) {
         _ringTimeoutTimer?.cancel();
         BrowserAlertService.stopRingback();
+        NativeAlertService.stopRingback();
         if (!_isConnected) {
           setState(() {
             _isConnected = true;
@@ -98,11 +99,13 @@ class _InCallScreenState extends State<InCallScreen> {
       } else if ((type == 'call_hangup' || type == 'call_reject') && isMatch) {
         _ringTimeoutTimer?.cancel();
         BrowserAlertService.stopRingback();
+        NativeAlertService.stopRingback();
         _onPeerHangup();
       } else if (type == 'call_unavailable') {
         _ringTimeoutTimer?.cancel();
         _callTimer?.cancel();
         BrowserAlertService.stopRingback();
+        NativeAlertService.stopRingback();
         if (mounted) {
           final reason = msg['payload']?['reason'] ?? 'User is currently offline or unreachable';
           ScaffoldMessenger.of(context).showSnackBar(
@@ -117,11 +120,13 @@ class _InCallScreenState extends State<InCallScreen> {
       _startTimer();
     } else {
       BrowserAlertService.playRingback();
+      NativeAlertService.startRingback();
       // 2. Start a 30-second Ringing Timeout
       _ringTimeoutTimer = Timer(const Duration(seconds: 30), () {
         if (!_isConnected && mounted) {
           _callTimer?.cancel();
           BrowserAlertService.stopRingback();
+          NativeAlertService.stopRingback();
           SignalingService.instance.sendHangup(widget.targetNumber);
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -737,6 +742,7 @@ class _InCallScreenState extends State<InCallScreen> {
     _ringTimeoutTimer?.cancel();
     _callTimer?.cancel();
     BrowserAlertService.stopRingback();
+    NativeAlertService.stopRingback();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Call ended'), duration: Duration(seconds: 2)),
@@ -749,6 +755,7 @@ class _InCallScreenState extends State<InCallScreen> {
     _ringTimeoutTimer?.cancel();
     _callTimer?.cancel();
     BrowserAlertService.stopRingback();
+    NativeAlertService.stopRingback();
     SignalingService.instance.sendHangup(widget.targetNumber);
     if (mounted) {
       Navigator.pop(context);
@@ -767,6 +774,7 @@ class _InCallScreenState extends State<InCallScreen> {
     _callTimer?.cancel();
     _signalingSub?.cancel();
     BrowserAlertService.stopRingback();
+    NativeAlertService.stopRingback();
     SignalingService.instance.consumeBufferedIce(widget.targetNumber);
     _localStream?.getTracks().forEach((t) => t.stop());
     _localStream?.dispose();
