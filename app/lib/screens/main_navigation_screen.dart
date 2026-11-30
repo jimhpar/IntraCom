@@ -132,6 +132,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
           'isVideo': isVideo,
           'offer': offerPayload,
         };
+        // Acknowledge to caller that receiver's device is actually ringing now
+        SignalingService.instance.sendCallRinging(callerNumber);
         final isLocked = await NativeAlertService.isDeviceLocked();
 
         BrowserAlertService.playRingtone();

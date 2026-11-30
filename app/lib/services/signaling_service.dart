@@ -219,6 +219,13 @@ class SignalingService {
     });
   }
 
+  void sendCallRinging(String to) {
+    sendSignal({
+      'type': 'call_ringing',
+      'to': to,
+    });
+  }
+
   void sendIceCandidate(String to, dynamic candidate) {
     sendSignal({
       'type': 'call_ice',

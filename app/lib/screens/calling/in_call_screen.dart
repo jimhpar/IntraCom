@@ -37,6 +37,7 @@ class _InCallScreenState extends State<InCallScreen> {
   bool _isVideoCamOn = false;
   bool _isFrontCamera = true;
   late bool _isConnected;
+  bool _isPeerRinging = false;
   String? _mediaWarning;
   String _iceStatus = '';
 
@@ -81,7 +82,13 @@ class _InCallScreenState extends State<InCallScreen> {
           (cleanTarget.length == 7 && cleanFrom.endsWith(cleanTarget)) ||
           (cleanFrom.length == 7 && cleanTarget.endsWith(cleanFrom));
 
-      if (type == 'call_answer' && isMatch) {
+      if (type == 'call_ringing' && isMatch) {
+        if (!_isConnected && !_isPeerRinging) {
+          setState(() => _isPeerRinging = true);
+          BrowserAlertService.playRingback();
+          NativeAlertService.startRingback();
+        }
+      } else if (type == 'call_answer' && isMatch) {
         _ringTimeoutTimer?.cancel();
         BrowserAlertService.stopRingback();
         NativeAlertService.stopRingback();
@@ -119,8 +126,7 @@ class _InCallScreenState extends State<InCallScreen> {
     if (_isConnected) {
       _startTimer();
     } else {
-      BrowserAlertService.playRingback();
-      NativeAlertService.startRingback();
+      // Wait for call_ringing from peer before playing ringback tone
       // 2. Start a 30-second Ringing Timeout
       _ringTimeoutTimer = Timer(const Duration(seconds: 30), () {
         if (!_isConnected && mounted) {
@@ -880,11 +886,15 @@ class _InCallScreenState extends State<InCallScreen> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  _isConnected ? _formatDuration(_callSeconds) : 'Ringing & Waiting for Answer...',
+                  _isConnected
+                      ? _formatDuration(_callSeconds)
+                      : (_isPeerRinging ? 'Ringing...' : 'Connecting...'),
                   style: TextStyle(
                     fontSize: 15,
-                    color: _isConnected ? Colors.white70 : Colors.amberAccent,
-                    fontWeight: _isConnected ? FontWeight.w500 : FontWeight.normal,
+                    color: _isConnected
+                        ? Colors.white70
+                        : (_isPeerRinging ? IosTheme.primaryGreen : Colors.amberAccent),
+                    fontWeight: _isConnected ? FontWeight.w500 : FontWeight.w600,
                   ),
                 ),
                 if (_iceStatus.isNotEmpty && _isConnected) ...[

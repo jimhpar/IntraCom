@@ -1,7 +1,7 @@
 name: intracom_app
 description: "IntraCom - Independent Calling & Messaging Network by BlackBox THC"
 publish_to: 'none'
-version: 1.4.1+6
+version: 1.4.2+7
 
 environment:
   sdk: ^3.13.7
